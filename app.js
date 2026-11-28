@@ -2,16 +2,15 @@ const MAX_RECORDING_MS = 90_000;
 const DB_NAME = "speaksprint-db";
 const DB_VERSION = 1;
 const RECORDING_STORE = "recordings";
-const DEFAULT_CHAT_MODEL = "gpt-4.1-mini";
-const DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe";
-const DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
 const DEFAULT_TTS_VOICE = "alloy";
+const MODEL_CATALOG_TTL = 300_000;
 const SETTING_KEYS = {
   apiKey: "speaksprint-api-key",
   apiBaseUrl: "speaksprint-api-base-url",
   chatModel: "speaksprint-chat-model",
   transcribeModel: "speaksprint-transcribe-model",
   ttsModel: "speaksprint-tts-model",
+  browserSpeech: "speaksprint-browser-speech",
   ttsVoice: "speaksprint-tts-voice",
   topic: "speaksprint-topic",
   level: "speaksprint-level",
@@ -29,9 +28,10 @@ const topicPresets = {
 const state = {
   apiKey: readSetting("apiKey"),
   apiBaseUrl: readSetting("apiBaseUrl"),
-  chatModel: readSetting("chatModel") || DEFAULT_CHAT_MODEL,
-  transcribeModel: readSetting("transcribeModel") || DEFAULT_TRANSCRIBE_MODEL,
-  ttsModel: readSetting("ttsModel") || DEFAULT_TTS_MODEL,
+  chatModel: readSetting("chatModel"),
+  transcribeModel: readSetting("transcribeModel"),
+  ttsModel: readSetting("ttsModel"),
+  browserSpeech: readSetting("browserSpeech") === "true",
   ttsVoice: readSetting("ttsVoice") || DEFAULT_TTS_VOICE,
   topic: readSetting("topic") || "travel",
   level: readSetting("level") || "intermediate",
@@ -41,6 +41,9 @@ const state = {
   pendingAction: "",
   connectionCheck: null,
   availableModelIds: null,
+  officialModels: [],
+  catalogReadAt: 0,
+  catalogRefresh: null,
   mediaStream: null,
   audioContext: null,
   sourceNode: null,
@@ -81,6 +84,7 @@ const els = {
   availableModels: document.querySelector("#availableModels"),
   availableModelsLabel: document.querySelector("#availableModelsLabel"),
   availableModelList: document.querySelector("#availableModelList"),
+  officialModelStatus: document.querySelector("#officialModelStatus"),
   connectionStatus: document.querySelector("#connectionStatus"),
   setupPrompt: document.querySelector("#setupPrompt"),
   setupBtn: document.querySelector("#setupBtn"),
@@ -176,6 +180,11 @@ function bindEvents() {
     els.startSessionBtn.focus();
   });
   els.apiConfigForm.addEventListener("submit", checkApiConnection);
+  els.configPanelSecondary.addEventListener("toggle", () => {
+    if (els.configPanelSecondary.open && !els.configPanelSecondary.hidden) {
+      refreshOfficialModels();
+    }
+  });
   els.apiKey.addEventListener("input", onConnectionInput);
   els.apiBaseUrl.addEventListener("input", onConnectionInput);
   els.toggleApiKeyBtn.addEventListener("click", toggleApiKeyVisibility);
@@ -214,6 +223,8 @@ function showSidebarPanel(panel) {
   els.configTab.setAttribute("aria-pressed", String(!isPractice));
   if (isPractice) {
     setApiKeyVisibility(false);
+  } else {
+    refreshOfficialModels();
   }
 }
 
@@ -245,6 +256,7 @@ function onConnectionInput() {
   els.apiKey.removeAttribute("aria-invalid");
   setStatus(els.connectionStatus, "");
   updateSetupPrompt();
+  renderOfficialChoices();
   refreshModelStatuses();
 }
 
@@ -258,6 +270,9 @@ function hydrateModelControl({ stateKey, preset, input }) {
 
 function updateModelControl(kind) {
   const { preset, input } = modelControls[kind];
+  if (kind === "tts") {
+    persistField("browserSpeech", preset.value === "");
+  }
   input.hidden = preset.value !== "custom";
   if (input.hidden) {
     input.value = preset.value;
@@ -270,7 +285,7 @@ function updateModelControl(kind) {
 function persistResolvedModel(kind) {
   const { preset, input, stateKey } = modelControls[kind];
   const value = (preset.value === "custom" ? input.value : preset.value).trim();
-  if (!value) {
+  if (!value && (kind !== "tts" || preset.value === "custom")) {
     return false;
   }
   if (state[stateKey] !== value) {
@@ -299,7 +314,7 @@ function initSpeechRecognitionSupport() {
 function persistField(field, value) {
   state[field] = value;
   try {
-    localStorage.setItem(SETTING_KEYS[field], value);
+    localStorage.setItem(SETTING_KEYS[field], String(value));
   } catch {
     // Practice can continue with the in-memory settings.
   }
@@ -338,6 +353,7 @@ function applyApiSettings({ apiBaseUrl, apiKey }) {
     persistField("apiKey", apiKey);
     state.availableModelIds = null;
     els.availableModels.hidden = true;
+    renderOfficialChoices();
     refreshModelStatuses();
   }
   updateSetupPrompt();
@@ -362,9 +378,11 @@ async function checkApiConnection(event) {
   setBusy(els.checkApiBtn, true, "检测中…");
   setStatus(els.connectionStatus, "正在读取网关开放的模型…");
   renderPracticeControls();
+  const catalog = refreshOfficialModels();
 
   try {
     const data = await requestApi("/models", { signal: controller.signal, timeout: 15_000 });
+    await catalog;
     if (controller.signal.aborted) {
       return;
     }
@@ -396,34 +414,97 @@ function showAvailableModels(models) {
   });
   els.availableModelList.replaceChildren(...entries);
   els.availableModels.hidden = entries.length === 0;
-  els.availableModelsLabel.textContent = `查看可用模型（${ids.length}）`;
-
-  const missing = [];
-  let changed = false;
-  for (const control of Object.values(modelControls)) {
-    if (state.availableModelIds.has(state[control.stateKey])) {
-      continue;
-    }
-    const match = Array.from(control.preset.options).find(
-      (option) => option.value !== "custom" && state.availableModelIds.has(option.value),
-    );
-    if (match) {
-      persistField(control.stateKey, match.value);
-      hydrateModelControl(control);
-      changed = true;
-    } else {
-      missing.push(control.label);
-    }
-  }
+  els.availableModelsLabel.textContent = `查看网关返回的模型（${ids.length}）`;
+  renderOfficialChoices(true);
+  const missing = ["chat", "transcribe"].filter((kind) => !state.availableModelIds.has(state[modelControls[kind].stateKey]));
   refreshModelStatuses();
   if (missing.length) {
     els.configPanelSecondary.open = true;
-    setStatus(els.connectionStatus, `已连接。请核对${missing.join("、")}模型，或从可用模型中复制名称。`);
-  } else if (changed) {
-    setStatus(els.connectionStatus, "已连接，并选好可用模型。现在可以返回练习。", "success");
+    const labels = missing.map((kind) => modelControls[kind].label).join("、");
+    setStatus(els.connectionStatus, `已连接。请在下方选择${labels}模型，也可复制网关返回的模型名手动填写。`);
   } else {
-    setStatus(els.connectionStatus, "已连接，三个所选模型均在列表中。", "success");
+    setStatus(els.connectionStatus, "已连接，可以返回练习。", "success");
   }
+}
+
+function refreshOfficialModels() {
+  if (!state.catalogRefresh && Date.now() - state.catalogReadAt >= MODEL_CATALOG_TTL) {
+    state.catalogRefresh = syncOfficialModels().finally(() => {
+      state.catalogRefresh = null;
+    });
+  }
+  return state.catalogRefresh;
+}
+
+async function syncOfficialModels() {
+  setStatus(els.officialModelStatus, "正在同步 OpenAI 官方模型…");
+  try {
+    const first = await loadCatalogPage(0);
+    const otherPages = Array.from({ length: first.pages - 1 }, (_, index) => loadCatalogPage(index + 1));
+    const results = await Promise.allSettled(otherPages);
+    const pages = [first, ...results.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])];
+    state.officialModels = pages.flatMap((page) => page.entries);
+    const complete = pages.length === first.pages && pages.every((page) => page.complete);
+    state.catalogReadAt = complete ? Math.min(...pages.map((page) => page.checkedAt)) : Date.now() - MODEL_CATALOG_TTL + 30_000;
+    setStatus(
+      els.officialModelStatus,
+      complete ? "已同步 OpenAI 官方模型。" : "官方目录暂未完整加载，已显示可核实的模型。",
+      complete ? "success" : "",
+    );
+  } catch {
+    state.officialModels = [];
+    state.catalogReadAt = Date.now() - MODEL_CATALOG_TTL + 30_000;
+    setStatus(els.officialModelStatus, "暂时无法同步官方模型，可手动填写网关提供的模型名称。", "error");
+  }
+  renderOfficialChoices();
+}
+
+async function loadCatalogPage(page) {
+  const response = await fetch(`/api/official-models?page=${page}`, {
+    credentials: "omit",
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) {
+    throw new Error("Catalog unavailable");
+  }
+  const result = await response.json();
+  if (!Array.isArray(result.entries) || !Number.isInteger(result.pages) || result.pages < 1 || !Number.isFinite(result.checkedAt)) {
+    throw new Error("Catalog format changed");
+  }
+  return result;
+}
+
+function renderOfficialChoices(autoSelect = false) {
+  for (const [kind, control] of Object.entries(modelControls)) {
+    const current = state[control.stateKey];
+    const eligible = new Map();
+    for (const model of state.officialModels) {
+      const available = !state.availableModelIds || state.availableModelIds.has(model.id);
+      if (available && model.kinds.includes(kind)) {
+        eligible.set(model.id, model);
+      }
+    }
+    const sorted = [...eligible.values()].sort((a, b) => modelPriority(a) - modelPriority(b));
+    const placeholder = kind === "tts" ? "使用浏览器朗读" : `选择${control.label}模型`;
+    const options = sorted.map(({ id, deprecated, shutdown }) => {
+      let label = id;
+      if (deprecated) {
+        label += shutdown ? `（${shutdown} 停用）` : "（已公告停用）";
+      }
+      return new Option(label, id);
+    });
+    control.preset.replaceChildren(new Option(placeholder, ""), ...options, new Option("手动输入模型名", "custom"));
+    if (autoSelect && !(kind === "tts" && state.browserSpeech) && !eligible.has(current) && sorted.length) {
+      persistField(control.stateKey, sorted[0].id);
+    }
+    hydrateModelControl(control);
+  }
+}
+
+function modelPriority(model) {
+  const lightweight = /(?:^|[-.])(?:mini|luna)(?:-|$)/.test(model.id);
+  const snapshot = /-\d{4}-\d{2}-\d{2}$/.test(model.id);
+  return (model.deprecated ? 4 : 0) + (snapshot ? 2 : 0) + (lightweight ? 0 : 1);
 }
 
 async function startSession() {
@@ -812,7 +893,9 @@ function refreshModelStatuses() {
 }
 
 function refreshModelStatus(kind) {
-  if (!state.availableModelIds) {
+  if (kind === "tts" && !state.ttsModel) {
+    updateModelStatus(kind, "pending", "浏览器朗读");
+  } else if (!state.availableModelIds) {
     updateModelStatus(kind, "pending", "未验证");
   } else if (state.availableModelIds.has(state[modelControls[kind].stateKey])) {
     updateModelStatus(kind, "available", "已列出");
@@ -1474,7 +1557,13 @@ async function transcribeAudio(blob) {
   const formData = new FormData();
   formData.append("file", blob, `practice-${Date.now()}.wav`);
   formData.append("model", state.transcribeModel);
-  formData.append("language", "en");
+  if (!/^gpt-transcribe(?:-|$)/.test(state.transcribeModel)) {
+    formData.append("language", "en");
+  }
+  if (/-diarize(?:-|$)/.test(state.transcribeModel)) {
+    formData.append("response_format", "diarized_json");
+    formData.append("chunking_strategy", "auto");
+  }
 
   return withModelStatus("transcribe", async () => {
     const data = await requestApi("/audio/transcriptions", { body: formData, timeout: 120_000 });
@@ -1806,6 +1895,10 @@ function parseJson(text) {
 
 async function playAssistantSpeech(text, messageId = "") {
   if (isCapturing() || state.pendingAction === "microphone") {
+    return;
+  }
+  if (!state.ttsModel) {
+    fallbackSpeakText(text, messageId);
     return;
   }
   stopCurrentPlayback();

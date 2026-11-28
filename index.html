@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SpeakSprint | 英语口语练习</title>
-    <link rel="stylesheet" href="./styles.css?v=20261128-1" />
+    <link rel="stylesheet" href="./styles.css?v=20261128-2" />
   </head>
   <body>
     <div class="page-shell">
@@ -108,7 +108,7 @@
                 </form>
 
                 <details id="availableModels" class="available-models" hidden>
-                  <summary id="availableModelsLabel">查看可用模型</summary>
+                  <summary id="availableModelsLabel">查看网关返回的模型</summary>
                   <ul id="availableModelList"></ul>
                 </details>
               </div>
@@ -148,23 +148,19 @@
               <details id="configPanelSecondary" class="model-settings" hidden>
                 <summary>模型与人声</summary>
                 <div class="panel-content model-fields">
+                <p id="officialModelStatus" class="inline-status" role="status"></p>
                 <div class="field">
                   <div class="model-label">
                     <label for="chatModelPreset">对话模型</label>
                     <strong id="chatModelStatus" class="mini-status pending">未验证</strong>
                   </div>
                   <select id="chatModelPreset">
-                    <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-                    <option value="gpt-5.4-mini">gpt-5.4-mini</option>
-                    <option value="gpt-4.1">gpt-4.1</option>
-                    <option value="gpt-4o-mini">gpt-4o-mini</option>
-                    <option value="gpt-4o">gpt-4o</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">选择对话模型</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="chatModel"
                     type="text"
-                    value="gpt-4.1-mini"
                     placeholder="输入自定义对话模型名"
                     aria-label="自定义对话模型名"
                     hidden
@@ -177,15 +173,12 @@
                     <strong id="transcribeModelStatus" class="mini-status pending">未验证</strong>
                   </div>
                   <select id="transcribeModelPreset">
-                    <option value="gpt-4o-mini-transcribe">gpt-4o-mini-transcribe</option>
-                    <option value="whisper-1">whisper-1</option>
-                    <option value="gpt-4o-transcribe">gpt-4o-transcribe</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">选择转写模型</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="transcribeModel"
                     type="text"
-                    value="gpt-4o-mini-transcribe"
                     placeholder="输入自定义转写模型名"
                     aria-label="自定义转写模型名"
                     hidden
@@ -198,15 +191,12 @@
                     <strong id="ttsModelStatus" class="mini-status pending">未验证</strong>
                   </div>
                   <select id="ttsModelPreset">
-                    <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
-                    <option value="tts-1">tts-1</option>
-                    <option value="tts-1-hd">tts-1-hd</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">使用浏览器朗读</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="ttsModel"
                     type="text"
-                    value="gpt-4o-mini-tts"
                     placeholder="输入自定义语音模型名"
                     aria-label="自定义朗读模型名"
                     hidden
@@ -291,6 +281,6 @@
       </article>
     </template>
 
-    <script src="./app.js?v=20261128-1" type="module"></script>
+    <script src="./app.js?v=20261128-2" type="module"></script>
   </body>
 </html>
