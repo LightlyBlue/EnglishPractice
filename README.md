@@ -45,7 +45,7 @@ python3 -m http.server 4173
 - 模型下拉菜单依据 [OpenAI 官方模型目录](https://developers.openai.com/api/docs/models/all) 和[停用时间表](https://developers.openai.com/api/docs/deprecations) 更新。正式站通过 Cloudflare Pages Function 读取官方目录，缓存 5 分钟。本地静态服务器可用手动输入模型名的方式运行练习。
 - 兼容网关需允许从站点跨域访问对话、转写和朗读接口。`GET /v1/models` 用于检测连接，模型也可手动填写。
 - 前端录音会优先编码为标准 `WAV` 再上传，以提高对 OpenAI 兼容网关的音频解析兼容性。
-- 语音回复优先调用 `/v1/audio/speech`；若失败，会回退到浏览器本地朗读。
+- 朗读按所选模型调用 `/v1/audio/speech` 或 WebSocket `/v1/realtime`。使用兼容网关时，Realtime 需要网关支持浏览器 WebSocket 认证。API 朗读失败后会自动切换到浏览器本地朗读。
 - API Key 只保存在当前浏览器的 `localStorage` 中。
 - 录音文件保存在当前浏览器的 `IndexedDB` 中，不会自动上传到你自己的服务器。
 - “发音评分”目前基于语音转写后的文本语义和口语表现做近似评估，不等同于专业语音测评引擎。
