@@ -52,23 +52,27 @@ export async function onRequestGet(context) {
       context.waitUntil(caches.default.put(cacheKey, response.clone()).catch(() => {}));
     }
     return response;
-  } catch {
+  } catch (error) {
     return Response.json(
-      { error: "OpenAI model catalog unavailable" },
+      { error: "OpenAI model catalog unavailable", detail: error.message },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 }
 
 async function readDocumentation(path) {
-  const response = await fetch(new URL(path, DOCS), {
-    headers: { Accept: "text/markdown" },
-    redirect: "error",
-    signal: AbortSignal.timeout(5_000),
-    cf: { cacheEverything: true, cacheTtl: CACHE_SECONDS },
-  });
+  let response;
+  try {
+    response = await fetch(new URL(path, DOCS), {
+      headers: { Accept: "text/markdown" },
+      signal: AbortSignal.timeout(5_000),
+      cf: { cacheEverything: true, cacheTtl: CACHE_SECONDS },
+    });
+  } catch (error) {
+    throw new Error(`OpenAI ${path}: ${error.name}`);
+  }
   if (!response.ok || !response.headers.get("Content-Type")?.includes("text/markdown")) {
-    throw new Error("Unable to read OpenAI model documentation");
+    throw new Error(`OpenAI ${path}: HTTP ${response.status} (${response.headers.get("Content-Type") || "no content type"})`);
   }
   return response.text();
 }
