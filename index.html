@@ -4,52 +4,42 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SpeakSprint | 英语口语练习</title>
-    <link rel="stylesheet" href="./styles.css?v=20260405-10" />
+    <link rel="stylesheet" href="./styles.css?v=20261128-2" />
   </head>
   <body>
     <div class="page-shell">
       <aside class="control-panel">
         <div class="brand-block">
-          <p class="eyebrow">AI English Speaking Lab</p>
           <h1>SpeakSprint</h1>
-          <p class="brand-copy">
-            选主题、录语音、拿反馈，把一次口语练习完整走完。
-          </p>
+          <p class="brand-copy">和 AI 练英语口语，听回复并回看每轮反馈。</p>
         </div>
 
-        <div class="panel-switcher">
+        <nav class="panel-switcher" aria-label="练习与设置">
           <button
-            id="panelMenuBtn"
-            class="panel-menu-btn"
+            id="practiceTab"
+            class="panel-tab"
             type="button"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-controls="panelMenu"
+            aria-pressed="true"
+            aria-controls="practicePanel practicePanelSecondary"
           >
-            <span id="currentPanelLabel">Practice Panel</span>
-            <span class="panel-menu-caret" aria-hidden="true">▾</span>
+            口语练习
           </button>
-          <div id="panelMenu" class="panel-menu hidden" role="menu" hidden>
-            <button id="practiceMenuItem" class="panel-menu-item is-active" type="button" role="menuitem">
-              Practice Panel
-            </button>
-            <button id="configMenuItem" class="panel-menu-item" type="button" role="menuitem">
-              Basic Settings
-            </button>
-          </div>
-        </div>
+          <button id="configTab" class="panel-tab" type="button" aria-pressed="false"
+            aria-controls="configPanel configPanelSecondary">API 设置</button>
+        </nav>
 
-        <div id="panelStage" class="panel-stage panel-stage-pending">
+        <div>
           <section class="sidebar-panel panel-viewport">
             <section class="card stack panel-card panel-card-left">
               <div id="practicePanel" class="panel-content">
-                <div>
-                  <h2>练习设置</h2>
-                  <p class="section-copy">先选主题和水平，再开始一轮新的口语练习。</p>
+                <h2>选一个主题</h2>
+                <div id="setupPrompt" class="setup-prompt">
+                  <p>第一次使用？先填入你的 API 地址和密钥。</p>
+                  <button id="setupBtn" class="ghost-btn" type="button">连接 API</button>
                 </div>
 
                 <label class="field">
-                  <span>主题预设</span>
+                  <span>练习主题</span>
                   <select id="topicPreset">
                     <option value="travel">旅行沟通</option>
                     <option value="interview">英语面试</option>
@@ -60,7 +50,7 @@
                   </select>
                 </label>
 
-                <label class="field">
+                <label id="customTopicField" class="field" hidden>
                   <span>自定义主题</span>
                   <textarea
                     id="customTopic"
@@ -72,70 +62,65 @@
                 <label class="field">
                   <span>英语水平</span>
                   <select id="level">
-                    <option value="beginner">Beginner</option>
-                    <option value="intermediate" selected>Intermediate</option>
-                    <option value="advanced">Advanced</option>
+                    <option value="beginner">初级</option>
+                    <option value="intermediate" selected>中级</option>
+                    <option value="advanced">高级</option>
                   </select>
                 </label>
 
                 <div class="button-row compact-actions session-actions">
-                  <button id="startSessionBtn" class="primary-btn">开始练习</button>
-                  <button id="endSessionBtn" class="ghost-btn" disabled>结束总结</button>
+                  <button id="startSessionBtn" class="primary-btn" type="button">开始练习</button>
+                  <button id="endSessionBtn" class="ghost-btn" type="button" disabled>结束并总结</button>
                 </div>
+                <p id="sessionStatus" class="inline-status" role="status">开始后，AI 会先用英语提问。</p>
               </div>
 
-              <div id="configPanel" class="panel-content hidden" hidden>
+              <div id="configPanel" class="panel-content" hidden>
                 <div>
-                  <h2>基础配置</h2>
-                  <p class="section-copy">API Key 仅保存在当前浏览器的本地存储中。</p>
+                  <h2>连接 API</h2>
+                  <p class="section-copy">填写 OpenAI 或兼容网关提供的地址和密钥。</p>
                 </div>
 
-                <label class="field">
-                  <span>API Key</span>
-                  <input id="apiKey" type="password" placeholder="复制密钥后粘贴到这里" autocomplete="off" />
-                </label>
+                <form id="apiConfigForm" class="panel-content config-form" novalidate>
+                  <label class="field">
+                    <span>API 地址</span>
+                    <input id="apiBaseUrl" type="url" placeholder="https://api.openai.com/v1"
+                      autocomplete="off" autocapitalize="off" spellcheck="false" required />
+                    <small class="field-hint">支持带或不带 /v1 的地址。</small>
+                  </label>
 
-                <label class="field">
-                  <span>API Base URL</span>
-                  <input
-                    id="apiBaseUrl"
-                    type="text"
-                    placeholder="https://api.openai.com"
-                    autocomplete="off"
-                  />
-                  <small class="field-hint">
-                    默认留空，请手动填写；想使用 OpenAI 官方语音时，建议填 `https://api.openai.com`。
-                  </small>
-                </label>
+                  <div class="field">
+                    <label for="apiKey">API 密钥</label>
+                    <div class="key-input">
+                      <input id="apiKey" type="password" placeholder="粘贴 API Key" autocomplete="off"
+                        autocapitalize="off" spellcheck="false" required />
+                      <button id="toggleApiKeyBtn" class="ghost-btn" type="button" aria-pressed="false"
+                        aria-controls="apiKey">显示</button>
+                    </div>
+                    <small class="field-hint">密钥保存在当前浏览器，用于请求你填写的 API。</small>
+                  </div>
 
-                <section class="model-status-card">
-                  <div class="model-status-row">
-                    <span>对话模型状态</span>
-                    <strong id="chatModelStatus" class="mini-status pending">未验证</strong>
+                  <div class="button-row compact-actions config-actions">
+                    <button id="checkApiBtn" class="primary-btn" type="submit">检测连接</button>
+                    <button id="backToPracticeBtn" class="ghost-btn" type="button">返回练习</button>
                   </div>
-                  <div class="model-status-row">
-                    <span>转写模型状态</span>
-                    <strong id="transcribeModelStatus" class="mini-status pending">未验证</strong>
-                  </div>
-                  <div class="model-status-row">
-                    <span>语音模型状态</span>
-                    <strong id="ttsModelStatus" class="mini-status pending">未验证</strong>
-                  </div>
-                  <p id="modelStatusNote" class="field-hint">
-                    状态会根据真实请求结果更新，不是静态展示。
-                  </p>
-                </section>
+                  <p id="connectionStatus" class="inline-status" role="status"></p>
+                </form>
+
+                <details id="availableModels" class="available-models" hidden>
+                  <summary id="availableModelsLabel">查看网关返回的模型</summary>
+                  <ul id="availableModelList"></ul>
+                </details>
               </div>
             </section>
 
             <section class="card stack panel-card panel-card-right">
               <div id="practicePanelSecondary" class="panel-content recorder-panel-content">
                 <div>
-                  <h2>录音发送</h2>
-                  <p class="section-copy">
-                    AI 说完后即可录音，最长 90 秒。你可以随时停止并发送。
-                  </p>
+                  <h2>录音回复</h2>
+                  <p class="section-copy">每段最长 90 秒，发送前可以先回听。</p>
                 </div>
+                <blockquote id="latestReply" class="latest-reply" aria-label="AI 的最新回复" hidden></blockquote>
 
                 <div class="record-status">
                   <span id="recordIndicator" class="status-pill idle">等待开始</span>
@@ -143,85 +128,82 @@
                 </div>
 
                 <div class="button-row compact-actions recording-actions">
-                  <button id="recordBtn" class="primary-btn" disabled>开始录音</button>
-                  <button id="redoBtn" class="ghost-btn" disabled>重新录音</button>
-                  <button id="sendBtn" class="ghost-btn" disabled>发送录音</button>
+                  <button id="recordBtn" class="primary-btn" type="button" disabled>开始录音</button>
+                  <button id="stopRecordingBtn" class="ghost-btn" type="button" disabled>结束录音</button>
+                  <button id="sendBtn" class="primary-btn" type="button" disabled>发送录音</button>
+                  <button id="redoBtn" class="ghost-btn" type="button" disabled>重新录音</button>
                 </div>
+                <p id="recordingStatus" class="inline-status" role="status">AI 开场后即可录音。</p>
+                <audio id="draftPlayer" controls class="audio-player" aria-label="回听录音草稿" hidden></audio>
 
                 <section class="live-caption">
                   <div class="caption-head">
                     <span>实时识别</span>
                     <small id="captionStatus">待命中</small>
                   </div>
-                  <p id="liveTranscript" class="live-transcript empty">
-                    开始录音后，这里会尽量实时显示你正在说的话。
-                  </p>
+                  <p id="liveTranscript" class="live-transcript empty">录音时会在这里显示字幕。</p>
                 </section>
-
-                <audio id="draftPlayer" controls class="audio-player hidden"></audio>
               </div>
 
-              <div id="configPanelSecondary" class="panel-content hidden" hidden>
-                <div>
-                  <h2>模型设置</h2>
-                  <p class="section-copy">在这里切换对话、转写和语音播放所用模型。</p>
-                </div>
-
+              <details id="configPanelSecondary" class="model-settings" hidden>
+                <summary>模型与人声</summary>
+                <div class="panel-content model-fields">
+                <p id="officialModelStatus" class="inline-status" role="status"></p>
                 <div class="field">
-                  <span>对话模型</span>
+                  <div class="model-label">
+                    <label for="chatModelPreset">对话模型</label>
+                    <strong id="chatModelStatus" class="mini-status pending">未验证</strong>
+                  </div>
                   <select id="chatModelPreset">
-                    <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-                    <option value="gpt-4.1">gpt-4.1</option>
-                    <option value="gpt-4o-mini">gpt-4o-mini</option>
-                    <option value="gpt-4o">gpt-4o</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">选择对话模型</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="chatModel"
                     type="text"
-                    value="gpt-4.1-mini"
                     placeholder="输入自定义对话模型名"
-                    class="hidden"
+                    aria-label="自定义对话模型名"
+                    hidden
                   />
-                  <small class="field-hint">用于 AI 开场、聊天、评分、纠错、润色和总结。</small>
                 </div>
 
                 <div class="field">
-                  <span>转写模型</span>
+                  <div class="model-label">
+                    <label for="transcribeModelPreset">转写模型</label>
+                    <strong id="transcribeModelStatus" class="mini-status pending">未验证</strong>
+                  </div>
                   <select id="transcribeModelPreset">
-                    <option value="whisper-1">whisper-1</option>
-                    <option value="gpt-4o-transcribe">gpt-4o-transcribe</option>
-                    <option value="gpt-4o-mini-transcribe">gpt-4o-mini-transcribe</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">选择转写模型</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="transcribeModel"
                     type="text"
-                    value="whisper-1"
                     placeholder="输入自定义转写模型名"
-                    class="hidden"
+                    aria-label="自定义转写模型名"
+                    hidden
                   />
-                  <small class="field-hint">用于把你的语音转成文字，所填 API Key 也必须支持它。</small>
                 </div>
 
                 <div class="field">
-                  <span>语音模型</span>
+                  <div class="model-label">
+                    <label for="ttsModelPreset">朗读模型</label>
+                    <strong id="ttsModelStatus" class="mini-status pending">未验证</strong>
+                  </div>
                   <select id="ttsModelPreset">
-                    <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
-                    <option value="tts-1">tts-1</option>
-                    <option value="tts-1-hd">tts-1-hd</option>
-                    <option value="custom">自定义模型名</option>
+                    <option value="">使用浏览器朗读</option>
+                    <option value="custom">手动输入模型名</option>
                   </select>
                   <input
                     id="ttsModel"
                     type="text"
-                    value="gpt-4o-mini-tts"
                     placeholder="输入自定义语音模型名"
-                    class="hidden"
+                    aria-label="自定义朗读模型名"
+                    hidden
                   />
                 </div>
 
-                <div class="field">
+                <label class="field">
                   <span>语音人声</span>
                   <select id="ttsVoice">
                     <option value="alloy">alloy</option>
@@ -238,11 +220,9 @@
                     <option value="marin">marin</option>
                     <option value="cedar">cedar</option>
                   </select>
-                  <small class="field-hint">
-                    AI 回复和“播放润色句子”会优先使用这里的人声。
-                  </small>
+                </label>
                 </div>
-              </div>
+              </details>
             </section>
           </section>
         </div>
@@ -253,11 +233,7 @@
           <section class="card chat-card">
             <div class="panel-head">
               <div>
-                <p class="eyebrow">Conversation</p>
                 <h2>对话区</h2>
-                <p class="section-copy compact-copy">
-                  AI 先开口，你来接住话题。每轮练习都会保留你的录音，并给出发音、语法、地道度评分，以及纠错和润色建议。
-                </p>
               </div>
               <span id="sessionBadge" class="status-pill idle">未开始</span>
             </div>
@@ -267,10 +243,10 @@
           <section class="card recordings-card">
             <div class="panel-head">
               <div>
-                <p class="eyebrow">Your Voice</p>
                 <h2>录音记录</h2>
               </div>
             </div>
+            <p id="recordingsStatus" class="inline-status" role="status"></p>
             <div id="recordingsList" class="recordings-list empty-state">
               发送语音后，这里会保存你的录音和对应反馈。
             </div>
@@ -290,21 +266,21 @@
       <article class="recording-item">
         <div class="recording-top">
           <div>
-            <p class="eyebrow">Voice Turn</p>
             <h3></h3>
           </div>
           <div class="recording-top-actions">
-            <span class="status-pill success">已保存</span>
-            <button class="ghost-btn collapse-btn">展开详情</button>
+            <span class="status-pill success recording-score"></span>
+            <button class="ghost-btn collapse-btn" type="button" aria-expanded="false">回听与反馈</button>
           </div>
         </div>
         <div class="recording-details hidden">
+          <audio class="audio-player saved-recording-player" controls preload="none" aria-label="回听已保存录音"></audio>
           <p class="recording-transcript"></p>
           <div class="feedback-stack"></div>
         </div>
       </article>
     </template>
 
-    <script src="./app.js?v=20260405-10" type="module"></script>
+    <script src="./app.js?v=20261128-2" type="module"></script>
   </body>
 </html>
