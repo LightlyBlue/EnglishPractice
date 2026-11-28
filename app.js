@@ -2,14 +2,20 @@ const MAX_RECORDING_MS = 90_000;
 const DB_NAME = "speaksprint-db";
 const DB_VERSION = 1;
 const RECORDING_STORE = "recordings";
-const DEFAULT_API_BASE_URL = "";
 const DEFAULT_CHAT_MODEL = "gpt-4.1-mini";
-const DEFAULT_TRANSCRIBE_MODEL = "whisper-1";
+const DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe";
 const DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
 const DEFAULT_TTS_VOICE = "alloy";
-const CHAT_MODEL_OPTIONS = ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"];
-const TRANSCRIBE_MODEL_OPTIONS = ["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
-const TTS_MODEL_OPTIONS = ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"];
+const SETTING_KEYS = {
+  apiKey: "speaksprint-api-key",
+  apiBaseUrl: "speaksprint-api-base-url",
+  chatModel: "speaksprint-chat-model",
+  transcribeModel: "speaksprint-transcribe-model",
+  ttsModel: "speaksprint-tts-model",
+  ttsVoice: "speaksprint-tts-voice",
+  topic: "speaksprint-topic",
+  level: "speaksprint-level",
+};
 
 const topicPresets = {
   travel: "旅行沟通：例如问路、订酒店、机场值机、解决行程问题。",
@@ -21,15 +27,20 @@ const topicPresets = {
 };
 
 const state = {
-  apiKey: localStorage.getItem("speaksprint-api-key") || "",
-  apiBaseUrl: localStorage.getItem("speaksprint-api-base-url") || DEFAULT_API_BASE_URL,
-  chatModel: localStorage.getItem("speaksprint-chat-model") || DEFAULT_CHAT_MODEL,
-  transcribeModel:
-    localStorage.getItem("speaksprint-transcribe-model") || DEFAULT_TRANSCRIBE_MODEL,
-  ttsModel: localStorage.getItem("speaksprint-tts-model") || DEFAULT_TTS_MODEL,
-  ttsVoice: localStorage.getItem("speaksprint-tts-voice") || DEFAULT_TTS_VOICE,
+  apiKey: readSetting("apiKey"),
+  apiBaseUrl: readSetting("apiBaseUrl"),
+  chatModel: readSetting("chatModel") || DEFAULT_CHAT_MODEL,
+  transcribeModel: readSetting("transcribeModel") || DEFAULT_TRANSCRIBE_MODEL,
+  ttsModel: readSetting("ttsModel") || DEFAULT_TTS_MODEL,
+  ttsVoice: readSetting("ttsVoice") || DEFAULT_TTS_VOICE,
+  topic: readSetting("topic") || "travel",
+  level: readSetting("level") || "intermediate",
   conversation: [],
   sessionActive: false,
+  sessionFinished: false,
+  pendingAction: "",
+  connectionCheck: null,
+  availableModelIds: null,
   mediaStream: null,
   audioContext: null,
   sourceNode: null,
@@ -45,28 +56,37 @@ const state = {
   liveTranscriptInterim: "",
   currentBlob: null,
   currentBlobUrl: "",
+  draftTranscript: "",
+  draftAnalysis: null,
+  speechRequest: null,
+  currentUtterance: null,
   currentPlaybackUrl: "",
   currentPlaybackAudio: null,
   currentPlaybackMode: "",
   currentPlaybackMessageId: "",
   isPlaybackPaused: false,
-  modelStatus: {
-    chat: { state: "pending", label: "未验证" },
-    transcribe: { state: "pending", label: "未验证" },
-    tts: { state: "pending", label: "未验证" },
-  },
-  activeSessionToken: 0,
-  recordingStartAt: 0,
   countdownInterval: null,
   countdownEndAt: 0,
-  turnCount: 0,
+  recordingIds: new Set(),
   practiceTopic: "",
+  practiceLevel: "",
 };
 
 const els = {
   apiKey: document.querySelector("#apiKey"),
   apiBaseUrl: document.querySelector("#apiBaseUrl"),
+  apiConfigForm: document.querySelector("#apiConfigForm"),
+  checkApiBtn: document.querySelector("#checkApiBtn"),
+  toggleApiKeyBtn: document.querySelector("#toggleApiKeyBtn"),
+  availableModels: document.querySelector("#availableModels"),
+  availableModelsLabel: document.querySelector("#availableModelsLabel"),
+  availableModelList: document.querySelector("#availableModelList"),
+  connectionStatus: document.querySelector("#connectionStatus"),
+  setupPrompt: document.querySelector("#setupPrompt"),
+  setupBtn: document.querySelector("#setupBtn"),
+  backToPracticeBtn: document.querySelector("#backToPracticeBtn"),
   topicPreset: document.querySelector("#topicPreset"),
+  customTopicField: document.querySelector("#customTopicField"),
   customTopic: document.querySelector("#customTopic"),
   level: document.querySelector("#level"),
   chatModelPreset: document.querySelector("#chatModelPreset"),
@@ -79,22 +99,21 @@ const els = {
   chatModelStatus: document.querySelector("#chatModelStatus"),
   transcribeModelStatus: document.querySelector("#transcribeModelStatus"),
   ttsModelStatus: document.querySelector("#ttsModelStatus"),
-  modelStatusNote: document.querySelector("#modelStatusNote"),
-  panelMenuBtn: document.querySelector("#panelMenuBtn"),
-  panelMenu: document.querySelector("#panelMenu"),
-  currentPanelLabel: document.querySelector("#currentPanelLabel"),
-  practiceMenuItem: document.querySelector("#practiceMenuItem"),
-  configMenuItem: document.querySelector("#configMenuItem"),
-  panelStage: document.querySelector("#panelStage"),
+  practiceTab: document.querySelector("#practiceTab"),
+  configTab: document.querySelector("#configTab"),
   practicePanel: document.querySelector("#practicePanel"),
   practicePanelSecondary: document.querySelector("#practicePanelSecondary"),
   configPanel: document.querySelector("#configPanel"),
   configPanelSecondary: document.querySelector("#configPanelSecondary"),
   startSessionBtn: document.querySelector("#startSessionBtn"),
   endSessionBtn: document.querySelector("#endSessionBtn"),
+  sessionStatus: document.querySelector("#sessionStatus"),
   recordBtn: document.querySelector("#recordBtn"),
+  stopRecordingBtn: document.querySelector("#stopRecordingBtn"),
   redoBtn: document.querySelector("#redoBtn"),
   sendBtn: document.querySelector("#sendBtn"),
+  recordingStatus: document.querySelector("#recordingStatus"),
+  latestReply: document.querySelector("#latestReply"),
   timerLabel: document.querySelector("#timerLabel"),
   recordIndicator: document.querySelector("#recordIndicator"),
   captionStatus: document.querySelector("#captionStatus"),
@@ -102,214 +121,171 @@ const els = {
   draftPlayer: document.querySelector("#draftPlayer"),
   chatLog: document.querySelector("#chatLog"),
   recordingsList: document.querySelector("#recordingsList"),
+  recordingsStatus: document.querySelector("#recordingsStatus"),
   sessionBadge: document.querySelector("#sessionBadge"),
   messageTemplate: document.querySelector("#messageTemplate"),
   recordingTemplate: document.querySelector("#recordingTemplate"),
 };
 
+const modelControls = {
+  chat: {
+    stateKey: "chatModel", preset: els.chatModelPreset, input: els.chatModel,
+    status: els.chatModelStatus, label: "对话",
+  },
+  transcribe: {
+    stateKey: "transcribeModel", preset: els.transcribeModelPreset, input: els.transcribeModel,
+    status: els.transcribeModelStatus, label: "转写",
+  },
+  tts: {
+    stateKey: "ttsModel", preset: els.ttsModelPreset, input: els.ttsModel,
+    status: els.ttsModelStatus, label: "朗读",
+  },
+};
+
 bootstrap();
 
 function bootstrap() {
-  migrateLegacyModelDefaults();
   initSpeechRecognitionSupport();
   els.apiKey.value = state.apiKey;
   els.apiBaseUrl.value = state.apiBaseUrl;
-  hydrateModelControl("chat");
-  hydrateModelControl("transcribe");
-  hydrateModelControl("tts");
+  Object.values(modelControls).forEach(hydrateModelControl);
   els.ttsVoice.value = state.ttsVoice;
-  els.topicPreset.value = "travel";
-  updateTopicPlaceholder();
+  if (Object.hasOwn(topicPresets, state.topic)) {
+    els.topicPreset.value = state.topic;
+  }
+  if (["beginner", "intermediate", "advanced"].includes(state.level)) {
+    els.level.value = state.level;
+  }
+  updateTopicField();
   bindEvents();
-  applyInitialSidebarLayout();
+  updateSetupPrompt();
   renderChat();
-  renderEmptyRecordings();
   resetTimer();
   resetLiveTranscript();
-  updatePlaybackControls();
-  renderModelStatus();
-}
-
-function applyInitialSidebarLayout() {
-  const waitForLoad =
-    document.readyState === "complete"
-      ? Promise.resolve()
-      : new Promise((resolve) => {
-          window.addEventListener("load", resolve, { once: true });
-        });
-
-  const waitForFonts = document.fonts?.ready
-    ? document.fonts.ready.catch(() => undefined)
-    : Promise.resolve();
-
-  Promise.all([waitForLoad, waitForFonts]).then(() => {
-    stabilizeSidebarLayout();
-
-    requestAnimationFrame(() => {
-      stabilizeSidebarLayout();
-      revealPanelStage();
-    });
-  });
-}
-
-function stabilizeSidebarLayout() {
-  showSidebarPanel("config");
-  void els.panelStage.offsetHeight;
-  showSidebarPanel("practice");
-  void els.panelStage.offsetHeight;
-}
-
-function revealPanelStage() {
-  els.panelStage.classList.remove("panel-stage-pending");
-}
-
-function migrateLegacyModelDefaults() {
-  if (state.transcribeModel === "gpt-4o-mini-transcribe") {
-    state.transcribeModel = DEFAULT_TRANSCRIBE_MODEL;
-    localStorage.setItem("speaksprint-transcribe-model", DEFAULT_TRANSCRIBE_MODEL);
-  }
+  refreshModelStatuses();
+  renderPracticeControls();
+  loadRecordingHistory();
 }
 
 function bindEvents() {
-  els.panelMenuBtn.addEventListener("click", togglePanelMenu);
-  els.practiceMenuItem.addEventListener("click", () => showSidebarPanel("practice"));
-  els.configMenuItem.addEventListener("click", () => showSidebarPanel("config"));
-  document.addEventListener("click", handleDocumentClick);
-  document.addEventListener("keydown", handleDocumentKeydown);
-  els.topicPreset.addEventListener("change", updateTopicPlaceholder);
-  els.apiKey.addEventListener("change", () => persistField("apiKey", els.apiKey.value.trim()));
-  els.apiBaseUrl.addEventListener("change", () =>
-    persistField("apiBaseUrl", sanitizeBaseUrl(els.apiBaseUrl.value.trim())),
-  );
-  els.chatModelPreset.addEventListener("change", () => updateModelControl("chat"));
-  els.transcribeModelPreset.addEventListener("change", () => updateModelControl("transcribe"));
-  els.ttsModelPreset.addEventListener("change", () => updateModelControl("tts"));
-  els.chatModel.addEventListener("change", () => persistResolvedModel("chat"));
-  els.transcribeModel.addEventListener("change", () => persistResolvedModel("transcribe"));
-  els.ttsModel.addEventListener("change", () => persistResolvedModel("tts"));
-  els.ttsVoice.addEventListener("change", () => persistField("ttsVoice", els.ttsVoice.value));
+  els.practiceTab.addEventListener("click", () => showSidebarPanel("practice"));
+  els.configTab.addEventListener("click", () => showSidebarPanel("config"));
+  els.setupBtn.addEventListener("click", openApiSettings);
+  els.backToPracticeBtn.addEventListener("click", () => {
+    showSidebarPanel("practice");
+    els.startSessionBtn.focus();
+  });
+  els.apiConfigForm.addEventListener("submit", checkApiConnection);
+  els.apiKey.addEventListener("input", onConnectionInput);
+  els.apiBaseUrl.addEventListener("input", onConnectionInput);
+  els.toggleApiKeyBtn.addEventListener("click", toggleApiKeyVisibility);
+  els.topicPreset.addEventListener("change", () => {
+    updateTopicField();
+    if (!els.customTopicField.hidden) {
+      els.customTopic.focus();
+    } else {
+      persistField("topic", els.topicPreset.value);
+    }
+  });
+  els.level.addEventListener("change", () => persistField("level", els.level.value));
+  Object.entries(modelControls).forEach(([kind, control]) => {
+    control.preset.addEventListener("change", () => updateModelControl(kind));
+    control.input.addEventListener("change", () => persistResolvedModel(kind));
+  });
+  els.ttsVoice.addEventListener("change", () => {
+    persistField("ttsVoice", els.ttsVoice.value);
+    refreshModelStatus("tts");
+  });
   els.startSessionBtn.addEventListener("click", startSession);
   els.endSessionBtn.addEventListener("click", endSessionWithReview);
   els.recordBtn.addEventListener("click", startRecording);
+  els.stopRecordingBtn.addEventListener("click", stopRecording);
   els.redoBtn.addEventListener("click", redoRecording);
   els.sendBtn.addEventListener("click", sendCurrentRecording);
 }
 
 function showSidebarPanel(panel) {
   const isPractice = panel === "practice";
-  setPanelVisibility(els.practicePanel, isPractice);
-  setPanelVisibility(els.practicePanelSecondary, isPractice);
-  setPanelVisibility(els.configPanel, !isPractice);
-  setPanelVisibility(els.configPanelSecondary, !isPractice);
-  els.currentPanelLabel.textContent = isPractice ? "Practice Panel" : "Basic Settings";
-  els.practiceMenuItem.classList.toggle("is-active", isPractice);
-  els.configMenuItem.classList.toggle("is-active", !isPractice);
-  closePanelMenu();
-}
-
-function setPanelVisibility(element, visible) {
-  element.classList.toggle("hidden", !visible);
-  element.hidden = !visible;
-  element.style.display = visible ? "" : "none";
-}
-
-function togglePanelMenu() {
-  const shouldOpen = els.panelMenu.hidden;
-  els.panelMenu.hidden = !shouldOpen;
-  els.panelMenu.classList.toggle("hidden", !shouldOpen);
-  els.panelMenuBtn.setAttribute("aria-expanded", String(shouldOpen));
-}
-
-function closePanelMenu() {
-  els.panelMenu.hidden = true;
-  els.panelMenu.classList.add("hidden");
-  els.panelMenuBtn.setAttribute("aria-expanded", "false");
-}
-
-function handleDocumentClick(event) {
-  if (
-    els.panelMenu.hidden ||
-    els.panelMenu.contains(event.target) ||
-    els.panelMenuBtn.contains(event.target)
-  ) {
-    return;
-  }
-  closePanelMenu();
-}
-
-function handleDocumentKeydown(event) {
-  if (event.key === "Escape") {
-    closePanelMenu();
+  els.practicePanel.hidden = !isPractice;
+  els.practicePanelSecondary.hidden = !isPractice;
+  els.configPanel.hidden = isPractice;
+  els.configPanelSecondary.hidden = isPractice;
+  els.practiceTab.setAttribute("aria-pressed", String(isPractice));
+  els.configTab.setAttribute("aria-pressed", String(!isPractice));
+  if (isPractice) {
+    setApiKeyVisibility(false);
   }
 }
 
-function hydrateModelControl(kind) {
-  const config = getModelControlConfig(kind);
-  const { stateKey, presetEl, inputEl, options } = config;
+function openApiSettings() {
+  showSidebarPanel("config");
+  const field = normalizeBaseUrl(els.apiBaseUrl.value) ? els.apiKey : els.apiBaseUrl;
+  field.focus();
+}
+
+function toggleApiKeyVisibility() {
+  setApiKeyVisibility(els.apiKey.type === "password");
+}
+
+function setApiKeyVisibility(visible) {
+  els.apiKey.type = visible ? "text" : "password";
+  els.toggleApiKeyBtn.textContent = visible ? "隐藏" : "显示";
+  els.toggleApiKeyBtn.setAttribute("aria-pressed", String(visible));
+}
+
+function updateSetupPrompt() {
+  els.setupPrompt.hidden = Boolean(els.apiKey.value.trim() && normalizeBaseUrl(els.apiBaseUrl.value));
+}
+
+function onConnectionInput() {
+  state.connectionCheck?.abort();
+  state.availableModelIds = null;
+  els.availableModels.hidden = true;
+  els.apiBaseUrl.removeAttribute("aria-invalid");
+  els.apiKey.removeAttribute("aria-invalid");
+  setStatus(els.connectionStatus, "");
+  updateSetupPrompt();
+  refreshModelStatuses();
+}
+
+function hydrateModelControl({ stateKey, preset, input }) {
   const model = state[stateKey];
-
-  if (options.includes(model)) {
-    presetEl.value = model;
-    inputEl.value = model;
-    inputEl.classList.add("hidden");
-  } else {
-    presetEl.value = "custom";
-    inputEl.value = model;
-    inputEl.classList.remove("hidden");
-  }
+  const isPreset = model !== "custom" && Array.from(preset.options).some((option) => option.value === model);
+  preset.value = isPreset ? model : "custom";
+  input.value = model;
+  input.hidden = isPreset;
 }
 
 function updateModelControl(kind) {
-  const { presetEl, inputEl } = getModelControlConfig(kind);
-
-  if (presetEl.value === "custom") {
-    inputEl.classList.remove("hidden");
-    inputEl.focus();
+  const { preset, input } = modelControls[kind];
+  input.hidden = preset.value !== "custom";
+  if (input.hidden) {
+    input.value = preset.value;
   } else {
-    inputEl.value = presetEl.value;
-    inputEl.classList.add("hidden");
+    input.focus();
   }
-
   persistResolvedModel(kind);
 }
 
 function persistResolvedModel(kind) {
-  const { presetEl, inputEl, stateKey } = getModelControlConfig(kind);
-  const value =
-    presetEl.value === "custom" ? inputEl.value.trim() : presetEl.value.trim();
-
+  const { preset, input, stateKey } = modelControls[kind];
+  const value = (preset.value === "custom" ? input.value : preset.value).trim();
   if (!value) {
-    return;
+    return false;
   }
-
-  persistField(stateKey, value);
+  if (state[stateKey] !== value) {
+    persistField(stateKey, value);
+    refreshModelStatus(kind);
+  }
+  return true;
 }
 
-function getModelControlConfig(kind) {
-  if (kind === "chat") {
-    return {
-      stateKey: "chatModel",
-      presetEl: els.chatModelPreset,
-      inputEl: els.chatModel,
-      options: CHAT_MODEL_OPTIONS,
-    };
+function readSetting(field) {
+  try {
+    return localStorage.getItem(SETTING_KEYS[field]) || "";
+  } catch {
+    return "";
   }
-
-  if (kind === "transcribe") {
-    return {
-      stateKey: "transcribeModel",
-      presetEl: els.transcribeModelPreset,
-      inputEl: els.transcribeModel,
-      options: TRANSCRIBE_MODEL_OPTIONS,
-    };
-  }
-
-  return {
-    stateKey: "ttsModel",
-    presetEl: els.ttsModelPreset,
-    inputEl: els.ttsModel,
-    options: TTS_MODEL_OPTIONS,
-  };
 }
 
 function initSpeechRecognitionSupport() {
@@ -322,409 +298,464 @@ function initSpeechRecognitionSupport() {
 
 function persistField(field, value) {
   state[field] = value;
-  const keyMap = {
-    apiKey: "speaksprint-api-key",
-    apiBaseUrl: "speaksprint-api-base-url",
-    chatModel: "speaksprint-chat-model",
-    transcribeModel: "speaksprint-transcribe-model",
-    ttsModel: "speaksprint-tts-model",
-    ttsVoice: "speaksprint-tts-voice",
-  };
-  localStorage.setItem(keyMap[field], value);
-
-  if (["apiKey", "apiBaseUrl", "chatModel", "transcribeModel", "ttsModel", "ttsVoice"].includes(field)) {
-    resetModelStatus();
+  try {
+    localStorage.setItem(SETTING_KEYS[field], value);
+  } catch {
+    // Practice can continue with the in-memory settings.
   }
 }
 
-function updateTopicPlaceholder() {
-  const preset = els.topicPreset.value;
-  const hint = topicPresets[preset];
-  els.customTopic.disabled = preset !== "custom";
-  if (preset !== "custom" && !els.customTopic.value.trim()) {
-    els.customTopic.value = hint;
+function updateTopicField() {
+  els.customTopicField.hidden = els.topicPreset.value !== "custom";
+}
+
+function setStatus(element, message, tone = "") {
+  element.dataset.tone = tone;
+  element.textContent = message;
+}
+
+function readApiSettings() {
+  const apiBaseUrl = normalizeBaseUrl(els.apiBaseUrl.value);
+  const apiKey = els.apiKey.value.trim();
+  if (apiBaseUrl && apiKey) {
+    return { apiBaseUrl, apiKey };
   }
-  if (preset === "custom") {
-    els.customTopic.value = "";
+  const field = apiBaseUrl ? els.apiKey : els.apiBaseUrl;
+  const message = apiBaseUrl
+    ? "请粘贴你的 API 密钥。"
+    : "请填写完整的 API 地址，例如 https://api.openai.com/v1。";
+  showSidebarPanel("config");
+  field.setAttribute("aria-invalid", "true");
+  setStatus(els.connectionStatus, message, "error");
+  field.focus();
+  return null;
+}
+
+function applyApiSettings({ apiBaseUrl, apiKey }) {
+  els.apiBaseUrl.value = apiBaseUrl;
+  if (state.apiBaseUrl !== apiBaseUrl || state.apiKey !== apiKey) {
+    persistField("apiBaseUrl", apiBaseUrl);
+    persistField("apiKey", apiKey);
+    state.availableModelIds = null;
+    els.availableModels.hidden = true;
+    refreshModelStatuses();
+  }
+  updateSetupPrompt();
+}
+
+async function checkApiConnection(event) {
+  event.preventDefault();
+  if (state.connectionCheck) {
+    return;
+  }
+  if (state.pendingAction) {
+    setStatus(els.connectionStatus, "当前练习正在处理请求，请稍后再检测。");
+    return;
+  }
+  const settings = readApiSettings();
+  if (!settings) {
+    return;
+  }
+  applyApiSettings(settings);
+  const controller = new AbortController();
+  state.connectionCheck = controller;
+  setBusy(els.checkApiBtn, true, "检测中…");
+  setStatus(els.connectionStatus, "正在读取网关开放的模型…");
+  renderPracticeControls();
+
+  try {
+    const data = await requestApi("/models", { signal: controller.signal, timeout: 15_000 });
+    if (controller.signal.aborted) {
+      return;
+    }
+    if (!Array.isArray(data?.data)) {
+      throw new Error("网关未返回可读取的模型列表。你可以在下方手动填写模型。");
+    }
+    showAvailableModels(data.data);
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      const message = [404, 405, 501].includes(error.status)
+        ? "网关未提供模型列表。可在下方填写模型，再返回练习试用。"
+        : error.message;
+      setStatus(els.connectionStatus, message, "error");
+    }
+  } finally {
+    state.connectionCheck = null;
+    setBusy(els.checkApiBtn, false, "检测连接");
+    renderPracticeControls();
+  }
+}
+
+function showAvailableModels(models) {
+  const ids = [...new Set(models.map((model) => model?.id).filter((id) => typeof id === "string" && id))];
+  state.availableModelIds = new Set(ids);
+  const entries = ids.sort().map((id) => {
+    const item = document.createElement("li");
+    item.textContent = id;
+    return item;
+  });
+  els.availableModelList.replaceChildren(...entries);
+  els.availableModels.hidden = entries.length === 0;
+  els.availableModelsLabel.textContent = `查看可用模型（${ids.length}）`;
+
+  const missing = [];
+  let changed = false;
+  for (const control of Object.values(modelControls)) {
+    if (state.availableModelIds.has(state[control.stateKey])) {
+      continue;
+    }
+    const match = Array.from(control.preset.options).find(
+      (option) => option.value !== "custom" && state.availableModelIds.has(option.value),
+    );
+    if (match) {
+      persistField(control.stateKey, match.value);
+      hydrateModelControl(control);
+      changed = true;
+    } else {
+      missing.push(control.label);
+    }
+  }
+  refreshModelStatuses();
+  if (missing.length) {
+    els.configPanelSecondary.open = true;
+    setStatus(els.connectionStatus, `已连接。请核对${missing.join("、")}模型，或从可用模型中复制名称。`);
+  } else if (changed) {
+    setStatus(els.connectionStatus, "已连接，并选好可用模型。现在可以返回练习。", "success");
+  } else {
+    setStatus(els.connectionStatus, "已连接，三个所选模型均在列表中。", "success");
   }
 }
 
 async function startSession() {
-  const apiKey = els.apiKey.value.trim();
-  if (!apiKey) {
-    showToast("请先填写可用的 API Key。");
+  if (state.pendingAction || state.connectionCheck) {
     return;
   }
-
-  const apiBaseUrl = sanitizeBaseUrl(els.apiBaseUrl.value.trim());
-  if (!apiBaseUrl) {
-    showToast("请先填写可用的 API Base URL。");
+  const settings = readApiSettings();
+  if (!settings) {
     return;
   }
-
-  persistField("apiKey", apiKey);
-  persistField("apiBaseUrl", apiBaseUrl);
-  persistResolvedModel("chat");
-  persistResolvedModel("transcribe");
-  persistResolvedModel("tts");
-  persistField("ttsVoice", els.ttsVoice.value);
-
-  const topic = resolveTopic();
+  for (const kind of Object.keys(modelControls)) {
+    if (!persistResolvedModel(kind)) {
+      const control = modelControls[kind];
+      showSidebarPanel("config");
+      els.configPanelSecondary.open = true;
+      setStatus(els.connectionStatus, `请填写${control.label}模型名称。`, "error");
+      control.input.focus();
+      return;
+    }
+  }
+  const topic = els.topicPreset.value === "custom"
+    ? els.customTopic.value.trim()
+    : topicPresets[els.topicPreset.value];
   if (!topic) {
-    showToast("请先选择或填写练习主题。");
+    setStatus(els.sessionStatus, "请输入想练习的主题。", "error");
+    els.customTopic.focus();
     return;
   }
 
-  const sessionToken = resetSessionForRestart(topic);
-
-  state.conversation = [];
-  state.turnCount = 0;
-  renderChat();
-  setSessionUI(true);
-  appendSystemNotice(`本轮主题：${topic}`);
-
+  applyApiSettings(settings);
+  resetSession(topic, els.level.value);
+  state.pendingAction = "opening";
+  setStatus(els.sessionStatus, "正在请 AI 用英语开场…");
+  renderPracticeControls();
   try {
-    setBusy(els.startSessionBtn, true, "AI 准备中...");
-    const opener = await createOpeningMessage(topic, els.level.value);
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    const openerMessage = appendMessage("assistant", opener);
-    playAssistantSpeech(opener, openerMessage.id);
-    unlockRecording();
+    const opener = await createOpeningMessage(state.practiceTopic, state.practiceLevel);
+    state.sessionActive = true;
+    const message = appendMessage("assistant", opener);
+    playAssistantSpeech(opener, message.id);
+    setStatus(els.sessionStatus, "AI 已开场。你可以录音回复。", "success");
+    readyToRecord();
   } catch (error) {
-    if (sessionToken !== state.activeSessionToken) {
-      return;
+    setStatus(els.sessionStatus, error.message, "error");
+    setStatus(els.recordingStatus, "连接成功并开始练习后即可录音。");
+    if ([401, 403].includes(error.status)) {
+      showSidebarPanel("config");
+      setStatus(els.connectionStatus, error.message, "error");
+      els.checkApiBtn.focus();
     }
-    state.sessionActive = false;
-    setSessionUI(false);
-    appendSystemNotice(`启动失败：${error.message}`);
   } finally {
-    setBusy(els.startSessionBtn, false, "开始练习");
-    els.startSessionBtn.disabled = false;
+    state.pendingAction = "";
+    renderPracticeControls();
   }
 }
 
 async function endSessionWithReview() {
-  if (!state.sessionActive) {
+  if (!state.sessionActive || state.pendingAction || state.connectionCheck || isCapturing()) {
     return;
   }
-
-  const sessionToken = state.activeSessionToken;
-
+  state.pendingAction = "review";
+  renderPracticeControls();
+  setStatus(els.sessionStatus, "正在生成本轮总结…");
   try {
-    setBusy(els.endSessionBtn, true, "总结中...");
-    disableRecordingControls();
-    stopLiveSpeechRecognition();
     const review = await createSessionReview();
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    const reviewMessage = appendMessage("assistant", review);
-    playAssistantSpeech(review, reviewMessage.id);
-    state.sessionActive = false;
-    setSessionUI(false);
+    finishSession(review);
   } catch (error) {
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    appendSystemNotice(`总结失败：${error.message}`);
-    unlockRecording();
+    setStatus(els.sessionStatus, `总结未生成。${error.message}`, "error");
   } finally {
-    setBusy(els.endSessionBtn, false, "结束总结");
-    els.endSessionBtn.disabled = !state.sessionActive;
+    state.pendingAction = "";
+    renderPracticeControls();
   }
 }
 
-function resolveTopic() {
-  const preset = els.topicPreset.value;
-  if (preset === "custom") {
-    return els.customTopic.value.trim();
+function finishSession(review) {
+  if (review) {
+    const message = appendMessage("assistant", review);
+    playAssistantSpeech(review, message.id);
   }
-  return topicPresets[preset];
+  state.sessionActive = false;
+  state.sessionFinished = true;
+  els.latestReply.hidden = true;
+  setStatus(els.sessionStatus, review ? "本轮总结已生成。" : "本轮练习已结束。", "success");
+  setRecordState("练习已结束", "idle");
+  setStatus(
+    els.recordingStatus,
+    state.currentBlob ? "尚未发送的录音仍可在下方回听。" : "开始新一轮练习后即可录音。",
+  );
 }
 
-function setSessionUI(active) {
-  els.sessionBadge.textContent = active ? "练习中" : "未开始";
-  els.sessionBadge.className = `status-pill ${active ? "success" : "idle"}`;
-  els.endSessionBtn.disabled = !active;
-  els.startSessionBtn.disabled = false;
-  if (!active) {
-    disableRecordingControls();
-    setRecordState("等待开始", "idle");
-    resetLiveTranscript();
-  }
-}
-
-function resetSessionForRestart(topic) {
-  state.activeSessionToken += 1;
+function resetSession(topic, level) {
+  state.sessionActive = false;
+  state.sessionFinished = false;
   state.practiceTopic = topic;
-  state.sessionActive = true;
-  state.turnCount = 0;
-  state.currentBlob = null;
-  state.isRecordingPaused = false;
-  state.remainingRecordingMs = MAX_RECORDING_MS;
+  state.practiceLevel = level;
   stopCurrentPlayback();
-  if (state.isRecording) {
-    state.isRecording = false;
-  }
-  clearInterval(state.countdownInterval);
-  state.countdownInterval = null;
-  stopLiveSpeechRecognition();
-  teardownAudioNodes();
-  clearDraftPlayer();
-  clearRecordings();
-  resetTimer();
-  resetLiveTranscript();
-  return state.activeSessionToken;
+  discardRecording();
+  state.conversation = [];
+  els.latestReply.hidden = true;
+  renderChat();
+  setRecordState("等待开始", "idle");
+  setStatus(els.recordingStatus, "AI 开场后即可录音。");
+}
+
+function renderPracticeControls() {
+  const busy = Boolean(state.pendingAction || state.connectionCheck);
+  const capturing = isCapturing();
+  const draft = Boolean(state.currentBlob);
+  const unavailable = busy || !state.sessionActive;
+  const badge = state.sessionActive ? "练习中" : state.sessionFinished ? "已结束" : "未开始";
+  els.sessionBadge.textContent = state.pendingAction === "opening" ? "准备中" : badge;
+  els.sessionBadge.className = `status-pill ${state.sessionActive ? "success" : "idle"}`;
+
+  els.startSessionBtn.disabled = busy || capturing || (state.sessionActive && draft);
+  els.startSessionBtn.textContent = state.pendingAction === "opening"
+    ? "等待 AI 开场…"
+    : state.sessionActive ? "开启新一轮" : "开始练习";
+  els.endSessionBtn.disabled = unavailable || capturing;
+  els.endSessionBtn.textContent = state.pendingAction === "review" ? "总结中…" : "结束并总结";
+
+  els.recordBtn.disabled = unavailable || draft;
+  els.recordBtn.textContent = state.isRecording
+    ? "暂停录音"
+    : state.isRecordingPaused ? "继续录音" : "开始录音";
+  els.stopRecordingBtn.disabled = unavailable || !capturing;
+  els.redoBtn.disabled = unavailable || !(capturing || draft);
+  els.sendBtn.disabled = unavailable || !(capturing || draft);
+  els.sendBtn.textContent = capturing ? "结束并发送" : "发送录音";
+}
+
+function isCapturing() {
+  return state.isRecording || state.isRecordingPaused;
 }
 
 async function startRecording() {
-  if (!state.sessionActive) {
+  if (!state.sessionActive || state.pendingAction || state.connectionCheck || state.currentBlob) {
+    return;
+  }
+  if (state.isRecording) {
+    pauseRecording();
+    return;
+  }
+  if (state.isRecordingPaused) {
+    resumeRecording();
     return;
   }
 
+  state.pendingAction = "microphone";
+  renderPracticeControls();
+  stopCurrentPlayback();
+  setStatus(els.recordingStatus, "请允许浏览器使用麦克风。");
   try {
-    if (!state.mediaStream) {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    }
-
-    if (!state.isRecording && !state.isRecordingPaused) {
-      stopCurrentPlayback();
-      teardownAudioNodes();
-      state.pcmChunks = [];
-      state.currentBlob = null;
-      state.remainingRecordingMs = MAX_RECORDING_MS;
-      clearDraftPlayer();
-      resetLiveTranscript();
-      await setupWavRecorder();
-      startLiveSpeechRecognition();
-      state.isRecording = true;
-      state.isRecordingPaused = false;
-      state.recordingStartAt = Date.now();
-      state.countdownEndAt = Date.now() + state.remainingRecordingMs;
-      state.countdownInterval = window.setInterval(updateCountdown, 250);
-      updateCountdown();
-
-      els.recordBtn.disabled = false;
-      els.recordBtn.textContent = "暂停录音";
-      els.redoBtn.disabled = false;
-      els.sendBtn.disabled = false;
-      setRecordState("录音中", "recording");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus(els.recordingStatus, "当前浏览器无法访问麦克风，请换用支持录音的浏览器。", "error");
       return;
     }
-
-    if (state.isRecording) {
-      pauseRecording();
-      return;
-    }
-
-    if (state.isRecordingPaused) {
-      resumeRecording();
-    }
+    state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.pcmChunks = [];
+    state.remainingRecordingMs = MAX_RECORDING_MS;
+    resetLiveTranscript();
+    await setupWavRecorder();
+    resumeRecording();
   } catch (error) {
-    appendSystemNotice(`无法访问麦克风：${error.message}`);
+    releaseMicrophone();
+    const message = ["NotAllowedError", "PermissionDeniedError"].includes(error.name)
+      ? "麦克风权限未开启。请在浏览器站点设置中允许后重试。"
+      : error.name === "NotFoundError"
+        ? "没有找到麦克风。请连接设备后重试。"
+        : "无法打开麦克风。请检查设备是否可用，然后重试。";
+    setStatus(els.recordingStatus, message, "error");
+  } finally {
+    state.pendingAction = "";
+    renderPracticeControls();
   }
 }
 
 function stopRecording() {
-  if (!state.isRecording && !state.isRecordingPaused) {
-    return;
+  if (isCapturing()) {
+    finalizeRecording();
   }
-  state.isRecording = false;
-  state.isRecordingPaused = false;
-  stopLiveSpeechRecognition();
-  finalizeRecording();
 }
 
 function redoRecording() {
-  if (!state.sessionActive) {
+  if (!state.sessionActive || state.pendingAction || state.connectionCheck) {
     return;
   }
+  discardRecording();
+  return startRecording();
+}
 
-  state.isRecording = false;
-  state.isRecordingPaused = false;
-  clearInterval(state.countdownInterval);
-  state.countdownInterval = null;
-  stopLiveSpeechRecognition();
-  teardownAudioNodes();
+function discardRecording() {
+  releaseMicrophone();
   state.pcmChunks = [];
   state.remainingRecordingMs = MAX_RECORDING_MS;
   clearDraftPlayer();
   resetTimer();
   resetLiveTranscript();
-  unlockRecording();
+}
+
+function releaseMicrophone() {
+  state.isRecording = false;
+  state.isRecordingPaused = false;
+  clearInterval(state.countdownInterval);
+  state.countdownInterval = null;
+  stopLiveSpeechRecognition();
+  teardownAudioNodes();
+  state.mediaStream?.getTracks().forEach((track) => track.stop());
+  state.mediaStream = null;
 }
 
 function pauseRecording() {
-  if (!state.isRecording) {
-    return;
-  }
-
   state.remainingRecordingMs = Math.max(0, state.countdownEndAt - Date.now());
   state.isRecording = false;
   state.isRecordingPaused = true;
   stopLiveSpeechRecognition();
   clearInterval(state.countdownInterval);
   state.countdownInterval = null;
-  els.recordBtn.textContent = "继续录音";
-  els.redoBtn.disabled = false;
-  els.sendBtn.disabled = false;
   setRecordState("录音已暂停", "idle");
+  setStatus(els.recordingStatus, "可以继续录音，或结束后回听。");
+  renderPracticeControls();
 }
 
 function resumeRecording() {
-  if (!state.isRecordingPaused) {
-    return;
-  }
-
   state.isRecording = true;
   state.isRecordingPaused = false;
   startLiveSpeechRecognition();
-  state.recordingStartAt = Date.now();
   state.countdownEndAt = Date.now() + state.remainingRecordingMs;
   state.countdownInterval = window.setInterval(updateCountdown, 250);
-  updateCountdown();
-  els.recordBtn.textContent = "暂停录音";
-  els.redoBtn.disabled = false;
-  els.sendBtn.disabled = false;
   setRecordState("录音中", "recording");
+  setStatus(els.recordingStatus, "说完后可结束录音，也可以直接发送。");
+  updateCountdown();
+  renderPracticeControls();
 }
 
 function finalizeRecording() {
-  clearInterval(state.countdownInterval);
-  state.countdownInterval = null;
-  state.remainingRecordingMs = MAX_RECORDING_MS;
-  resetTimer();
-
-  if (!state.pcmChunks.length) {
-    appendSystemNotice("没有采集到有效音频，请重试一次。");
-    teardownAudioNodes();
-    unlockRecording();
+  releaseMicrophone();
+  const samples = state.pcmChunks.reduce((total, chunk) => total + chunk.length, 0);
+  if (samples === 0) {
+    readyToRecord();
+    setStatus(els.recordingStatus, "没有采集到音频，请再录一次。", "error");
+    renderPracticeControls();
     return;
   }
 
   state.currentBlob = encodeWavFromPcm(state.pcmChunks, state.sampleRate);
-  teardownAudioNodes();
+  state.pcmChunks = [];
   state.currentBlobUrl = URL.createObjectURL(state.currentBlob);
   els.draftPlayer.src = state.currentBlobUrl;
-  els.draftPlayer.classList.remove("hidden");
-  els.sendBtn.disabled = false;
-  els.recordBtn.disabled = false;
-  els.redoBtn.disabled = false;
-  els.recordBtn.textContent = "继续录音";
+  els.draftPlayer.hidden = false;
+  els.timerLabel.textContent = `${Math.max(1, Math.round(samples / state.sampleRate))} 秒`;
   setRecordState("录音已完成", "success");
+  setStatus(els.recordingStatus, "可以先回听，再发送录音获取反馈。");
+  renderPracticeControls();
 }
 
 function updateCountdown() {
   const remaining = Math.max(0, state.countdownEndAt - Date.now());
-  const seconds = Math.ceil(remaining / 1000);
-  els.timerLabel.textContent = `${seconds}s`;
+  els.timerLabel.textContent = `${Math.ceil(remaining / 1000)} 秒`;
   if (remaining <= 0) {
     stopRecording();
   }
 }
 
 function resetTimer() {
-  els.timerLabel.textContent = "90s";
+  els.timerLabel.textContent = `${MAX_RECORDING_MS / 1000} 秒`;
 }
 
 async function sendCurrentRecording() {
-  if (!state.sessionActive) {
+  if (!state.sessionActive || state.pendingAction || state.connectionCheck) {
+    return;
+  }
+  if (isCapturing() && !state.pcmChunks.length) {
+    setStatus(els.recordingStatus, "录音还太短。请先说一小段再发送。", "error");
+    return;
+  }
+  if (isCapturing()) {
+    finalizeRecording();
+  }
+  if (!state.currentBlob) {
     return;
   }
 
-  const sessionToken = state.activeSessionToken;
-
+  state.pendingAction = "sending";
+  renderPracticeControls();
   try {
-    setBusy(els.sendBtn, true, "分析中...");
-    disableRecordingControls();
-
-    if ((state.isRecording || state.isRecordingPaused) && state.pcmChunks.length) {
-      state.isRecording = false;
-      state.isRecordingPaused = false;
-      stopLiveSpeechRecognition();
-      finalizeRecording();
+    if (!state.draftTranscript) {
+      setStatus(els.recordingStatus, "正在转写录音…");
+      state.draftTranscript = await transcribeAudio(state.currentBlob);
+      state.liveTranscriptFinal = state.draftTranscript;
+      state.liveTranscriptInterim = "";
+      renderLiveTranscript();
+      setCaptionStatus("已完成转写");
     }
-
-    if (!state.currentBlob) {
-      appendSystemNotice("请先录制一点语音，再发送。");
-      unlockRecording();
-      return;
+    if (!state.draftAnalysis) {
+      setStatus(els.recordingStatus, "正在生成对话回复和口语反馈…");
+      state.draftAnalysis = await analyzeTurn(state.draftTranscript);
     }
-
-    const transcript = await transcribeAudio(state.currentBlob);
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    state.liveTranscriptFinal = transcript;
-    state.liveTranscriptInterim = "";
-    renderLiveTranscript();
-    setCaptionStatus("已同步最终转写");
-    const userMessage = appendMessage("user", transcript);
-
-    const analysis = await analyzeTurn(transcript);
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    const savedRecording = await saveRecording({
+    const analysis = state.draftAnalysis;
+    const recording = await saveRecording({
       createdAt: new Date().toISOString(),
-      transcript,
+      transcript: state.draftTranscript,
       blob: state.currentBlob,
       scores: analysis.scores,
       feedback: analysis.feedback,
       correction: analysis.correction,
       polished: analysis.polished,
     });
-    userMessage.recordingBlob = savedRecording.blob;
-    renderChat();
 
-    renderRecording(savedRecording);
+    appendMessage("user", recording.transcript, recording.blob);
+    renderRecording(recording);
     clearDraftPlayer();
-    const replyMessage = appendMessage("assistant", analysis.assistantReply);
-    playAssistantSpeech(analysis.assistantReply, replyMessage.id);
-
+    const reply = appendMessage("assistant", analysis.assistantReply);
     if (analysis.shouldEnd) {
-      state.sessionActive = false;
-      setSessionUI(false);
-      appendSystemNotice("AI 认为这轮练习已经自然完成，你也可以重新开始新主题。");
-      if (analysis.sessionReview) {
-        const sessionReviewMessage = appendMessage("assistant", analysis.sessionReview);
-        playAssistantSpeech(analysis.sessionReview, sessionReviewMessage.id);
+      if (!analysis.sessionReview) {
+        playAssistantSpeech(reply.text, reply.id);
       }
-      return;
+      finishSession(analysis.sessionReview);
+    } else {
+      playAssistantSpeech(reply.text, reply.id);
+      readyToRecord("反馈已保存。你可以录制下一句。");
     }
-
-    unlockRecording();
   } catch (error) {
-    if (sessionToken !== state.activeSessionToken) {
-      return;
-    }
-    appendSystemNotice(`发送失败：${error.message}`);
-    unlockRecording();
+    setStatus(els.recordingStatus, `${error.message} 录音草稿已保留，可以重试。`, "error");
   } finally {
-    setBusy(els.sendBtn, false, "发送录音");
-    els.sendBtn.disabled = !state.sessionActive || !state.currentBlob;
+    state.pendingAction = "";
+    renderPracticeControls();
   }
 }
 
-function unlockRecording() {
-  if (!state.sessionActive) {
-    return;
-  }
-  state.isRecording = false;
-  state.isRecordingPaused = false;
-  els.recordBtn.disabled = false;
-  els.redoBtn.disabled = !hasRecordingDraft();
-  els.recordBtn.textContent = state.currentBlob ? "继续录音" : "开始录音";
-  els.sendBtn.disabled = false;
+function readyToRecord(message = "点击开始录音，用英语回复 AI。") {
+  resetTimer();
   setRecordState("可开始录音", "success");
-}
-
-function disableRecordingControls() {
-  els.recordBtn.disabled = true;
-  els.redoBtn.disabled = true;
-  els.sendBtn.disabled = true;
+  setStatus(els.recordingStatus, message);
 }
 
 function setRecordState(text, status) {
@@ -738,18 +769,19 @@ function clearDraftPlayer() {
   }
   state.currentBlob = null;
   state.currentBlobUrl = "";
+  state.draftTranscript = "";
+  state.draftAnalysis = null;
+  els.draftPlayer.pause();
   els.draftPlayer.removeAttribute("src");
-  els.draftPlayer.classList.add("hidden");
-}
-
-function hasRecordingDraft() {
-  return Boolean(state.currentBlob || state.pcmChunks.length || state.isRecording || state.isRecordingPaused);
+  els.draftPlayer.hidden = true;
 }
 
 function resetLiveTranscript() {
   state.liveTranscriptFinal = "";
   state.liveTranscriptInterim = "";
-  els.liveTranscript.textContent = "开始录音后，这里会尽量实时显示你正在说的话。";
+  els.liveTranscript.textContent = state.speechRecognitionSupported
+    ? "录音时会在这里显示字幕。"
+    : "发送后会在这里显示转写结果。";
   els.liveTranscript.classList.add("empty");
   setCaptionStatus(
     state.speechRecognitionSupported ? "待命中" : "当前浏览器不支持实时识别",
@@ -775,43 +807,40 @@ function setCaptionStatus(text) {
   els.captionStatus.textContent = text;
 }
 
-function resetModelStatus() {
-  state.modelStatus = {
-    chat: { state: "pending", label: "未验证" },
-    transcribe: { state: "pending", label: "未验证" },
-    tts: { state: "pending", label: "未验证" },
-  };
-  renderModelStatus();
+function refreshModelStatuses() {
+  Object.keys(modelControls).forEach(refreshModelStatus);
+}
+
+function refreshModelStatus(kind) {
+  if (!state.availableModelIds) {
+    updateModelStatus(kind, "pending", "未验证");
+  } else if (state.availableModelIds.has(state[modelControls[kind].stateKey])) {
+    updateModelStatus(kind, "available", "已列出");
+  } else {
+    updateModelStatus(kind, "pending", "未列出");
+  }
 }
 
 function updateModelStatus(kind, status, label) {
-  state.modelStatus[kind] = { state: status, label };
-  renderModelStatus();
+  const element = modelControls[kind].status;
+  element.textContent = label;
+  element.className = `mini-status ${status}`;
 }
 
-function renderModelStatus() {
-  applyModelStatus(els.chatModelStatus, state.modelStatus.chat);
-  applyModelStatus(els.transcribeModelStatus, state.modelStatus.transcribe);
-  applyModelStatus(els.ttsModelStatus, state.modelStatus.tts);
-  els.modelStatusNote.textContent =
-    `对话：${state.chatModel} | 转写：${state.transcribeModel} | 语音：${state.ttsModel} / ${state.ttsVoice}`;
-}
-
-function applyModelStatus(element, status) {
-  element.textContent = status.label;
-  element.className = `mini-status ${status.state}`;
-}
-
-function appendMessage(role, text) {
+function appendMessage(role, text, recordingBlob = null) {
   const message = {
     id: createMessageId(role),
     role,
     text,
     followUps: [],
-    recordingBlob: null,
+    recordingBlob,
     composer: null,
   };
   state.conversation.push(message);
+  if (role === "assistant" && state.sessionActive) {
+    els.latestReply.textContent = text;
+    els.latestReply.hidden = false;
+  }
   renderChat();
   return message;
 }
@@ -910,19 +939,22 @@ function renderChat() {
   els.chatLog.scrollTop = els.chatLog.scrollHeight;
 }
 
-function clearRecordings() {
-  els.recordingsList.innerHTML = "";
-  renderEmptyRecordings();
-}
-
-function renderEmptyRecordings() {
-  els.recordingsList.innerHTML = "发送语音后，这里会保存你的录音和对应反馈。";
-  els.recordingsList.classList.add("empty-state");
+async function loadRecordingHistory() {
+  try {
+    const recordings = await recordingTransaction("readonly", (store) => store.getAll());
+    recordings.forEach(renderRecording);
+  } catch {
+    setStatus(els.recordingsStatus, "无法读取这台浏览器保存的录音。", "error");
+  }
 }
 
 function renderRecording(recording) {
+  if (state.recordingIds.has(recording.id)) {
+    return;
+  }
+  state.recordingIds.add(recording.id);
   if (els.recordingsList.classList.contains("empty-state")) {
-    els.recordingsList.innerHTML = "";
+    els.recordingsList.replaceChildren();
     els.recordingsList.classList.remove("empty-state");
   }
 
@@ -932,47 +964,63 @@ function renderRecording(recording) {
   const feedbackStack = fragment.querySelector(".feedback-stack");
   const title = fragment.querySelector("h3");
   const collapseBtn = fragment.querySelector(".collapse-btn");
+  const player = fragment.querySelector(".saved-recording-player");
 
-  title.textContent = `第 ${state.turnCount + 1} 次语音发送`;
+  const recordedAt = new Date(recording.createdAt);
+  title.textContent = Number.isNaN(recordedAt.getTime())
+    ? "练习录音"
+    : recordedAt.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+  const score = fragment.querySelector(".recording-score");
+  score.hidden = !Number.isFinite(recording.scores?.overall);
+  score.textContent = `总分 ${recording.scores?.overall} / 10`;
+  player.hidden = !(recording.blob instanceof Blob);
   fragment.querySelector(".recording-transcript").textContent = recording.transcript;
   attachFeedback(feedbackStack, recording);
   collapseBtn.addEventListener("click", () => {
-    const shouldExpand = details.classList.contains("hidden");
-    details.classList.toggle("hidden", !shouldExpand);
-    collapseBtn.textContent = shouldExpand ? "收起详情" : "展开详情";
+    const expanded = details.classList.toggle("hidden") === false;
+    collapseBtn.textContent = expanded ? "收起详情" : "回听与反馈";
+    collapseBtn.setAttribute("aria-expanded", String(expanded));
+    if (expanded && !player.hidden) {
+      player.src = URL.createObjectURL(recording.blob);
+    } else if (player.hasAttribute("src")) {
+      player.pause();
+      URL.revokeObjectURL(player.src);
+      player.removeAttribute("src");
+    }
   });
 
   els.recordingsList.prepend(card);
-  state.turnCount += 1;
 }
 
 function attachFeedback(container, recording) {
+  const scores = recording.scores || {};
+  const feedback = recording.feedback || {};
   const blocks = [
     {
       key: "scores",
       title: "评分",
-      content: `发音：${recording.scores.pronunciation}/10 | 语法：${recording.scores.grammar}/10 | 地道：${recording.scores.naturalness}/10 | 总分：${recording.scores.overall}/10`,
+      content: `发音：${scores.pronunciation ?? "—"}/10 | 语法：${scores.grammar ?? "—"}/10 | 地道：${scores.naturalness ?? "—"}/10 | 总分：${scores.overall ?? "—"}/10`,
       followUps: [],
       composer: null,
     },
     {
       key: "feedback",
       title: "AI 点评",
-      content: `发音：${recording.feedback.pronunciation}\n语法：${recording.feedback.grammar}\n地道：${recording.feedback.naturalness}`,
+      content: `发音：${feedback.pronunciation ?? "—"}\n语法：${feedback.grammar ?? "—"}\n地道：${feedback.naturalness ?? "—"}`,
       followUps: [],
       composer: null,
     },
     {
       key: "correction",
       title: "AI 纠错",
-      content: recording.correction,
+      content: recording.correction || "",
       followUps: [],
       composer: null,
     },
     {
       key: "polished",
       title: "AI 润色",
-      content: recording.polished,
+      content: recording.polished || "",
       followUps: [],
       composer: null,
     },
@@ -988,7 +1036,7 @@ function attachFeedback(container, recording) {
     heading.textContent = block.title;
     header.appendChild(heading);
 
-    if (block.key === "polished") {
+    if (block.key === "polished" && block.content) {
       const playButton = document.createElement("button");
       playButton.type = "button";
       playButton.className = "ghost-btn feedback-play-btn";
@@ -997,7 +1045,7 @@ function attachFeedback(container, recording) {
       header.appendChild(playButton);
     }
 
-    if (["scores", "feedback", "correction", "polished"].includes(block.key)) {
+    if (block.content) {
       const askButton = document.createElement("button");
       askButton.type = "button";
       askButton.className = "ghost-btn feedback-play-btn";
@@ -1358,7 +1406,7 @@ async function analyzeTurn(transcript) {
   const prompt = [
     "你是一位英语口语教练。",
     `练习主题：${state.practiceTopic}`,
-    `学习者水平：${els.level.value}`,
+    `学习者水平：${state.practiceLevel}`,
     "下面是最近的对话历史，请理解语境并继续对话。",
     formatConversationForPrompt(),
     `学习者刚刚的英文回复：${transcript}`,
@@ -1390,8 +1438,16 @@ async function analyzeTurn(transcript) {
     "如果对话自然结束，可以将 shouldEnd 设为 true。",
   ].join("\n\n");
 
-  const text = await requestTextCompletion(prompt);
-  return parseJson(text);
+  const analysis = parseJson(await requestTextCompletion(prompt));
+  if (
+    typeof analysis?.assistantReply !== "string" ||
+    !analysis.assistantReply.trim() ||
+    !Number.isFinite(analysis.scores?.overall) ||
+    !analysis.feedback
+  ) {
+    throw new Error("AI 没有返回完整的口语反馈，请重试。");
+  }
+  return analysis;
 }
 
 async function createSessionReview() {
@@ -1420,32 +1476,14 @@ async function transcribeAudio(blob) {
   formData.append("model", state.transcribeModel);
   formData.append("language", "en");
 
-  const response = await fetch(`${state.apiBaseUrl}/v1/audio/transcriptions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${state.apiKey}`,
-    },
-    body: formData,
-  });
-
-  if (!response.ok) {
-    const message = await extractError(response);
-    updateModelStatus("transcribe", "failed", "失败");
-    if (/model not found/i.test(message)) {
-      throw new Error(
-        `当前转写模型不可用：${state.transcribeModel}。请改用 whisper-1 或你的网关支持的转写模型。`,
-      );
+  return withModelStatus("transcribe", async () => {
+    const data = await requestApi("/audio/transcriptions", { body: formData, timeout: 120_000 });
+    const transcript = typeof data?.text === "string" ? data.text.trim() : "";
+    if (!transcript) {
+      throw new Error("没有识别出文字。请检查录音音量，或重新录一段。");
     }
-    throw new Error(message);
-  }
-
-  const data = await response.json();
-  if (!data.text) {
-    updateModelStatus("transcribe", "failed", "失败");
-    throw new Error("转写结果为空，请重试。");
-  }
-  updateModelStatus("transcribe", "connected", "已连接");
-  return data.text.trim();
+    return transcript;
+  });
 }
 
 function startLiveSpeechRecognition() {
@@ -1575,7 +1613,7 @@ function teardownAudioNodes() {
   }
 
   if (state.audioContext) {
-    state.audioContext.close();
+    state.audioContext.close().catch(() => {});
     state.audioContext = null;
   }
 }
@@ -1639,56 +1677,126 @@ function writeAscii(view, offset, text) {
 }
 
 async function requestTextCompletion(prompt) {
-  const response = await fetch(`${state.apiBaseUrl}/v1/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${state.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: state.chatModel,
-      temperature: 0.8,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a warm English speaking coach. Follow the user's requested format exactly.",
-        },
-        {
-          role: "user",
-          content: prompt,
-        },
-      ],
-    }),
+  return withModelStatus("chat", async () => {
+    const data = await requestApi("/chat/completions", {
+      body: {
+        model: state.chatModel,
+        messages: [
+          {
+            role: "system",
+            content: "You are a warm English speaking coach. Follow the user's requested format exactly.",
+          },
+          { role: "user", content: prompt },
+        ],
+      },
+    });
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("AI 没有返回文字，请重试。");
+    }
+    return content.trim();
   });
-
-  if (!response.ok) {
-    const message = await extractError(response);
-    updateModelStatus("chat", "failed", "失败");
-    throw new Error(message);
-  }
-
-  const data = await response.json();
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) {
-    updateModelStatus("chat", "failed", "失败");
-    throw new Error("AI 返回为空，请重试。");
-  }
-  updateModelStatus("chat", "connected", "已连接");
-  return text;
 }
 
-async function extractError(response) {
+async function withModelStatus(kind, request, signal) {
   try {
-    const data = await response.json();
-    return data.error?.message || "请求失败。";
-  } catch {
-    return `请求失败，状态码 ${response.status}`;
+    const result = await request();
+    if (!signal?.aborted) {
+      updateModelStatus(kind, "connected", "已通过");
+    }
+    return result;
+  } catch (error) {
+    if (!signal?.aborted) {
+      updateModelStatus(kind, "failed", "调用失败");
+    }
+    throw error;
   }
+}
+
+class ApiRequestError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function requestApi(path, { body, signal, timeout = 75_000, audio = false } = {}) {
+  const apiBaseUrl = normalizeBaseUrl(state.apiBaseUrl);
+  if (!state.apiKey || !apiBaseUrl) {
+    throw new Error("请先在 API 设置中填写地址和密钥。");
+  }
+  if (signal?.aborted) {
+    throw signal.reason;
+  }
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, timeout);
+  const headers = { Authorization: `Bearer ${state.apiKey}` };
+  const isJson = body && !(body instanceof FormData);
+  if (isJson) {
+    headers["Content-Type"] = "application/json";
+  }
+  try {
+    const response = await fetch(`${apiBaseUrl}${path}`, {
+      method: body ? "POST" : "GET",
+      headers,
+      body: isJson ? JSON.stringify(body) : body,
+      credentials: "omit",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiRequestError(describeApiError(response.status, data?.error), response.status);
+    }
+    return audio ? await response.blob() : await response.json();
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    if (timedOut) {
+      throw new Error("API 请求超时，请稍后重试。");
+    }
+    if (error instanceof TypeError) {
+      throw new Error("无法连接 API。请检查地址、网络，或网关是否允许浏览器跨域访问。");
+    }
+    if (error instanceof SyntaxError) {
+      throw new Error("API 返回的数据无法读取，请核对地址和接口。");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+function describeApiError(status, detail) {
+  if (/model[_ -]not[_ -]found|model[_ -]not[_ -]supported|no available channel/i.test(
+    `${detail?.code || ""} ${detail?.message || ""}`,
+  )) {
+    return "当前模型不可用，请在 API 设置中检测连接并选择可用模型。";
+  }
+  if (status === 401 || status === 403) {
+    return `API 密钥无效或没有所需权限（${status}）。请核对密钥与模型权限。`;
+  }
+  if (status === 404) {
+    return "网关未提供这个接口，或当前模型不可用。";
+  }
+  if (status === 429) {
+    return "已触发限流或额度不足，请稍后重试并检查额度。";
+  }
+  if (status >= 500) {
+    return `API 服务暂时不可用（${status}），请稍后重试。`;
+  }
+  return `API 拒绝了请求（${status}）。请核对网关地址和所选模型。`;
 }
 
 function parseJson(text) {
-  const cleaned = text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+  const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -1697,69 +1805,72 @@ function parseJson(text) {
 }
 
 async function playAssistantSpeech(text, messageId = "") {
+  if (isCapturing() || state.pendingAction === "microphone") {
+    return;
+  }
+  stopCurrentPlayback();
+  const controller = new AbortController();
+  state.speechRequest = controller;
   try {
-    await playTtsAudio(text, messageId);
-  } catch (error) {
-    appendSystemNotice(`官方语音播放失败，已回退到浏览器朗读：${error.message}`);
+    const blob = await requestTtsAudio(text, controller.signal);
+    if (controller.signal.aborted) {
+      return;
+    }
+    state.speechRequest = null;
+    await playAudioBlob(blob, messageId);
+  } catch {
+    if (controller.signal.aborted) {
+      return;
+    }
+    state.speechRequest = null;
     fallbackSpeakText(text, messageId);
+    if (!("speechSynthesis" in window)) {
+      appendSystemNotice("当前无法朗读。你仍可阅读对话文字。");
+    }
   }
 }
 
-async function playTtsAudio(text, messageId = "") {
-  if (!state.apiKey) {
-    throw new Error("缺少 API Key。");
-  }
-
-  const response = await fetch(`${state.apiBaseUrl}/v1/audio/speech`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${state.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: state.ttsModel,
-      voice: state.ttsVoice,
-      input: text,
-      response_format: "mp3",
-    }),
-  });
-
-  if (!response.ok) {
-    const message = await extractError(response);
-    updateModelStatus("tts", "failed", "失败");
-    throw new Error(message);
-  }
-
-  const blob = await response.blob();
-  updateModelStatus("tts", "connected", "已连接");
-  await playAudioBlob(blob, messageId);
+function requestTtsAudio(text, signal) {
+  return withModelStatus("tts", async () => {
+    const blob = await requestApi("/audio/speech", {
+      body: { model: state.ttsModel, voice: state.ttsVoice, input: text, response_format: "mp3" },
+      audio: true,
+      signal,
+    });
+    if (!blob.size) {
+      throw new Error("API 没有返回语音。");
+    }
+    return blob;
+  }, signal);
 }
 
-function playAudioBlob(blob, messageId = "") {
-  return new Promise((resolve, reject) => {
-    stopCurrentPlayback();
-    state.currentPlaybackUrl = URL.createObjectURL(blob);
-    state.currentPlaybackAudio = new Audio(state.currentPlaybackUrl);
-    state.currentPlaybackMode = "tts";
-    state.currentPlaybackMessageId = messageId;
-    state.isPlaybackPaused = false;
-    updatePlaybackControls();
-    state.currentPlaybackAudio.addEventListener("ended", () => {
+async function playAudioBlob(blob, messageId = "") {
+  stopCurrentPlayback();
+  state.currentPlaybackUrl = URL.createObjectURL(blob);
+  const audio = new Audio(state.currentPlaybackUrl);
+  state.currentPlaybackAudio = audio;
+  state.currentPlaybackMode = "tts";
+  state.currentPlaybackMessageId = messageId;
+  updatePlaybackControls();
+  audio.addEventListener("ended", () => {
+    if (state.currentPlaybackAudio === audio) {
       stopCurrentPlayback();
-      resolve();
-    });
-    state.currentPlaybackAudio.addEventListener("error", () => {
-      stopCurrentPlayback();
-      reject(new Error("音频播放失败。"));
-    });
-    state.currentPlaybackAudio.play().catch((error) => {
-      stopCurrentPlayback();
-      reject(error);
-    });
+    }
   });
+  try {
+    await audio.play();
+  } catch (error) {
+    if (state.currentPlaybackAudio === audio) {
+      stopCurrentPlayback();
+      throw error;
+    }
+  }
 }
 
 function stopCurrentPlayback() {
+  state.speechRequest?.abort();
+  state.speechRequest = null;
+  state.currentUtterance = null;
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
@@ -1787,23 +1898,27 @@ function fallbackSpeakText(text, messageId = "") {
   }
 
   stopCurrentPlayback();
-  window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
+  state.currentUtterance = utterance;
   utterance.lang = "en-US";
   utterance.rate = 0.98;
   utterance.pitch = 1.02;
   utterance.onstart = () => {
+    if (state.currentUtterance !== utterance) {
+      return;
+    }
     state.currentPlaybackMode = "fallback";
     state.currentPlaybackMessageId = messageId;
     state.isPlaybackPaused = false;
     updatePlaybackControls();
   };
-  utterance.onend = () => {
-    stopCurrentPlayback();
+  const stopUtterance = () => {
+    if (state.currentUtterance === utterance) {
+      stopCurrentPlayback();
+    }
   };
-  utterance.onerror = () => {
-    stopCurrentPlayback();
-  };
+  utterance.onend = stopUtterance;
+  utterance.onerror = stopUtterance;
   window.speechSynthesis.speak(utterance);
 }
 
@@ -1842,25 +1957,39 @@ function updatePlaybackControls() {
 
 function replayMessage(item) {
   if (item.role === "user" && item.recordingBlob) {
-    playAudioBlob(item.recordingBlob, item.id);
+    if (!isCapturing() && state.pendingAction !== "microphone") {
+      playAudioBlob(item.recordingBlob, item.id).catch(() => {
+        appendSystemNotice("录音播放失败，请再试一次。");
+      });
+    }
     return;
   }
 
   playAssistantSpeech(item.text, item.id);
 }
 
-function sanitizeBaseUrl(value) {
-  return value.replace(/\/+$/, "");
+function normalizeBaseUrl(value) {
+  try {
+    const url = new URL(value.trim());
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (
+      (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
+      url.username || url.password || url.search || url.hash
+    ) {
+      return "";
+    }
+    const path = url.pathname.replace(/\/+$/, "");
+    url.pathname = path.endsWith("/v1") ? path : `${path}/v1`;
+    return url.href;
+  } catch {
+    return "";
+  }
 }
 
 function setBusy(button, busy, label) {
   button.dataset.originalLabel ||= button.textContent;
   button.disabled = busy;
   button.textContent = busy ? label : button.dataset.originalLabel;
-}
-
-function showToast(message) {
-  appendSystemNotice(message);
 }
 
 function openDb() {
@@ -1880,17 +2009,24 @@ function openDb() {
 }
 
 async function saveRecording(recording) {
+  try {
+    const id = await recordingTransaction("readwrite", (store) => store.add(recording));
+    return { ...recording, id };
+  } catch {
+    throw new Error("浏览器无法保存这段录音，请检查网站存储权限与剩余空间。");
+  }
+}
+
+async function recordingTransaction(mode, operation) {
   const db = await openDb();
-  const payload = { ...recording };
-
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(RECORDING_STORE, "readwrite");
-    const store = transaction.objectStore(RECORDING_STORE);
-    const request = store.add(payload);
-
-    request.addEventListener("success", () => {
-      resolve({ ...payload, id: request.result });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(RECORDING_STORE, mode);
+      const request = operation(transaction.objectStore(RECORDING_STORE));
+      transaction.addEventListener("complete", () => resolve(request.result));
+      transaction.addEventListener("abort", () => reject(transaction.error));
     });
-    request.addEventListener("error", () => reject(request.error));
-  });
+  } finally {
+    db.close();
+  }
 }
