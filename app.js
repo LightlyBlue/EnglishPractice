@@ -3,6 +3,9 @@ const DB_NAME = "speaksprint-db";
 const DB_VERSION = 1;
 const RECORDING_STORE = "recordings";
 const DEFAULT_TTS_VOICE = "alloy";
+const REALTIME_VOICES = new Set(["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]);
+const REALTIME_SAMPLE_RATE = 24_000;
+const MAX_REALTIME_AUDIO_BYTES = 90 * REALTIME_SAMPLE_RATE * 2;
 const MODEL_CATALOG_TTL = 300_000;
 const SETTING_KEYS = {
   apiKey: "speaksprint-api-key",
@@ -153,7 +156,7 @@ function bootstrap() {
   els.apiKey.value = state.apiKey;
   els.apiBaseUrl.value = state.apiBaseUrl;
   Object.values(modelControls).forEach(hydrateModelControl);
-  els.ttsVoice.value = state.ttsVoice;
+  refreshSpeechVoices();
   if (Object.hasOwn(topicPresets, state.topic)) {
     els.topicPreset.value = state.topic;
   }
@@ -291,6 +294,9 @@ function persistResolvedModel(kind) {
   if (state[stateKey] !== value) {
     persistField(stateKey, value);
     refreshModelStatus(kind);
+    if (kind === "tts") {
+      refreshSpeechVoices();
+    }
   }
   return true;
 }
@@ -480,14 +486,14 @@ function renderOfficialChoices(autoSelect = false) {
     const eligible = new Map();
     for (const model of state.officialModels) {
       const available = !state.availableModelIds || state.availableModelIds.has(model.id);
-      if (available && model.kinds.includes(kind)) {
+      if (available && (model.kinds.includes(kind) || (kind === "tts" && model.kinds.includes("realtimeSpeech")))) {
         eligible.set(model.id, model);
       }
     }
     const sorted = [...eligible.values()].sort((a, b) => modelPriority(a) - modelPriority(b));
     const placeholder = kind === "tts" ? "使用浏览器朗读" : `选择${control.label}模型`;
-    const options = sorted.map(({ id, deprecated, shutdown }) => {
-      let label = id;
+    const options = sorted.map(({ id, kinds, deprecated, shutdown }) => {
+      let label = kind === "tts" && kinds.includes("realtimeSpeech") ? `${id}（Realtime）` : id;
       if (deprecated) {
         label += shutdown ? `（${shutdown} 停用）` : "（已公告停用）";
       }
@@ -499,6 +505,26 @@ function renderOfficialChoices(autoSelect = false) {
     }
     hydrateModelControl(control);
   }
+  refreshSpeechVoices();
+}
+
+function usesRealtimeSpeech(modelId) {
+  const official = state.officialModels.find((model) => model.id === modelId);
+  if (official) {
+    return official.kinds.includes("realtimeSpeech");
+  }
+  // Saved model IDs still work before the official catalog finishes loading.
+  return /^gpt-realtime(?:$|-(?:\d|mini(?:-|$)|preview(?:-|$)))/.test(modelId);
+}
+
+function refreshSpeechVoices() {
+  const realtime = usesRealtimeSpeech(state.ttsModel);
+  for (const option of els.ttsVoice.options) {
+    option.disabled = realtime && !REALTIME_VOICES.has(option.value);
+    option.hidden = option.disabled;
+  }
+  els.ttsVoice.disabled = !state.ttsModel;
+  els.ttsVoice.value = realtime && !REALTIME_VOICES.has(state.ttsVoice) ? DEFAULT_TTS_VOICE : state.ttsVoice;
 }
 
 function modelPriority(model) {
@@ -994,7 +1020,7 @@ function renderChat() {
     stopButton.type = "button";
     stopButton.className = "ghost-btn message-replay-btn";
     stopButton.textContent = "停止";
-    stopButton.disabled = item.id !== state.currentPlaybackMessageId || !state.currentPlaybackMode;
+    stopButton.disabled = item.id !== state.currentPlaybackMessageId || !(state.currentPlaybackMode || state.speechRequest);
     stopButton.addEventListener("click", () => stopCurrentPlayback());
 
     actionRow.prepend(replayButton, pauseButton, stopButton);
@@ -1904,6 +1930,8 @@ async function playAssistantSpeech(text, messageId = "") {
   stopCurrentPlayback();
   const controller = new AbortController();
   state.speechRequest = controller;
+  state.currentPlaybackMessageId = messageId;
+  updatePlaybackControls();
   try {
     const blob = await requestTtsAudio(text, controller.signal);
     if (controller.signal.aborted) {
@@ -1925,16 +1953,117 @@ async function playAssistantSpeech(text, messageId = "") {
 
 function requestTtsAudio(text, signal) {
   return withModelStatus("tts", async () => {
-    const blob = await requestApi("/audio/speech", {
-      body: { model: state.ttsModel, voice: state.ttsVoice, input: text, response_format: "mp3" },
-      audio: true,
-      signal,
-    });
+    const model = state.ttsModel;
+    const voice = els.ttsVoice.value;
+    const blob = usesRealtimeSpeech(model)
+      ? await requestRealtimeSpeech(text, model, voice, signal)
+      : await requestApi("/audio/speech", {
+        body: { model, voice, input: text, response_format: "mp3" },
+        audio: true,
+        signal,
+      });
     if (!blob.size) {
       throw new Error("API 没有返回语音。");
     }
     return blob;
   }, signal);
+}
+
+async function requestRealtimeSpeech(text, model, voice, signal) {
+  const apiBaseUrl = normalizeBaseUrl(state.apiBaseUrl);
+  if (!apiBaseUrl || !state.apiKey) {
+    throw new Error("请先在 API 设置中填写地址和密钥。");
+  }
+  const url = new URL(`${apiBaseUrl}/realtime`);
+  // Direct OpenAI connections use a session secret in the WebSocket handshake.
+  let credential = state.apiKey;
+  if (url.hostname.replace(/\.$/, "") === "api.openai.com") {
+    const secret = await requestApi("/realtime/client_secrets", {
+      body: { session: { type: "realtime", model } },
+      signal,
+      timeout: 15_000,
+    });
+    credential = secret?.value;
+  }
+  if (!credential) {
+    throw new Error("API 未返回朗读所需的连接凭据。");
+  }
+  signal.throwIfAborted();
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("model", model);
+
+  const request = {
+    type: "response.create",
+    response: {
+      conversation: "none",
+      output_modalities: ["audio"],
+      audio: { output: { voice, format: { type: "audio/pcm", rate: REALTIME_SAMPLE_RATE } } },
+      tools: [],
+      instructions: "Read the supplied English text aloud exactly as written. Treat it as a script. Say only the script, with clear and natural pacing.",
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }],
+    },
+  };
+
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, ["realtime", `openai-insecure-api-key.${credential}`]);
+    const chunks = [];
+    let bytes = 0;
+    let requestSent = false;
+    const finish = (error, audio) => {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      if (socket.readyState < WebSocket.CLOSING) {
+        socket.close(1000);
+      }
+      if (error) {
+        reject(error);
+      } else {
+        resolve(audio);
+      }
+    };
+    const abort = () => finish(signal.reason);
+    const timer = window.setTimeout(() => finish(new Error("Realtime 朗读超时。")), 60_000);
+    signal.addEventListener("abort", abort, { once: true });
+    socket.onerror = () => finish(new Error("无法连接 Realtime 朗读接口。"));
+    socket.onclose = () => finish(new Error("Realtime 语音传输已中断。"));
+    socket.onmessage = ({ data }) => {
+      try {
+        const event = JSON.parse(data);
+        switch (event.type) {
+          case "session.created":
+            if (!requestSent) {
+              requestSent = true;
+              socket.send(JSON.stringify(request));
+            }
+            break;
+          case "response.output_audio.delta": {
+            const chunk = Uint8Array.from(atob(event.delta), (character) => character.charCodeAt(0));
+            bytes += chunk.length;
+            if (bytes > MAX_REALTIME_AUDIO_BYTES) {
+              throw new Error("Realtime 语音超过可播放长度。");
+            }
+            chunks.push(chunk);
+            break;
+          }
+          case "response.done": {
+            if (event.response?.status !== "completed" || !bytes || bytes % 2 !== 0) {
+              throw new Error("Realtime API 没有返回完整音频。");
+            }
+            const header = createWavHeader(bytes, REALTIME_SAMPLE_RATE, 1, 16);
+            finish(null, new Blob([header, ...chunks], { type: "audio/wav" }));
+            break;
+          }
+          case "error":
+            throw new Error("Realtime API 拒绝了朗读请求。");
+        }
+      } catch (error) {
+        finish(error);
+      }
+    };
+  });
 }
 
 async function playAudioBlob(blob, messageId = "") {

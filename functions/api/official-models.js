@@ -120,6 +120,13 @@ function modelsFromDocument(markdown, shutdowns) {
     supported.add(match[1]);
   }
   const kinds = Object.keys(ENDPOINTS).filter((kind) => supported.has(ENDPOINTS[kind]));
+  if (supported.has("v1/realtime")) {
+    const input = markdown.match(/^- Input modalities:[ \t]*([^\r\n]+)/im)?.[1] || "";
+    const output = markdown.match(/^- Output modalities:[ \t]*([^\r\n]+)/im)?.[1] || "";
+    if (/\btext\b/i.test(input) && /\baudio\b/i.test(output)) {
+      kinds.push("realtimeSpeech");
+    }
+  }
   if (!kinds.length) {
     return [];
   }
